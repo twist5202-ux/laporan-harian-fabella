@@ -1,4 +1,4 @@
-/*  LAPORAN HARIAN FABELLA - versi 4.3 (AI export staging candidate)
+/*  LAPORAN HARIAN FABELLA - versi 4.3 (AI export)
     Data tersimpan di Google Sheet milik klinik. Staf masuk dengan nama dan PIN, tanpa akun Google.
     Jangan ubah file ini untuk mengganti pertanyaan: pakai menu Pertanyaan di dashboard. */
 var SHEET_ID = '', ZONA = 'Asia/Jakarta';
@@ -1215,7 +1215,8 @@ function aiExportOptions_() {
 function aiExportGuard_(u) {
   if(!aiExportAllowed_(u)) gagal_('Ekspor AI khusus Admin/Direktur.','FORBIDDEN');
   var props=PropertiesService.getScriptProperties();
-  if(props.getProperty('FABELLA_AI_EXPORT_ENABLED')!=='true'||!props.getProperty('FABELLA_AI_EXPORT_STAGING_SHEET_ID')||props.getProperty('FABELLA_AI_EXPORT_STAGING_SHEET_ID')!==idSheet_()) gagal_('Ekspor AI belum diaktifkan untuk database staging ini.','DISABLED');
+  var stage=props.getProperty('FABELLA_AI_EXPORT_STAGING_SHEET_ID'), production=props.getProperty('FABELLA_AI_EXPORT_PRODUCTION_SHEET_ID');
+  if(props.getProperty('FABELLA_AI_EXPORT_ENABLED')!=='true'||(stage&&production)||!(stage||production)||(stage||production)!==idSheet_()) gagal_('Ekspor AI belum diaktifkan untuk database ini.','DISABLED');
 }
 AKSI.aiExportOptions=function(u){aiExportGuard_(u);return aiExportOptions_();};
 AKSI.aiExport=function(u,d){
