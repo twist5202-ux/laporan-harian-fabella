@@ -1,0 +1,27 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const ctx=vm.createContext({console,Logger:{log(){}},SpreadsheetApp:{flush(){}},LockService:{getScriptLock:()=>({waitLock(){},releaseLock(){}})}});
+vm.runInContext(fs.readFileSync(require('node:path').join(__dirname,'../apps-script/Kode.gs'),'utf8').split('var HALAMAN = [')[0],ctx);
+const run=s=>vm.runInContext(s,ctx); let n=0;
+function t(name,fn){try{fn();console.log('PASS '+name);n++}catch(e){console.error('FAIL '+name,e);process.exitCode=1}}
+run("var tables={PERTANYAAN:[{ID:'OLD',Divisi:'Dokter',Tipe:'teks',Aktif:'Ya',Urutan:1,Wajib:'Tidak'}],SETELAN:[{_r:2,Kunci:'Divisi',Nilai:'Dokter | Terapis | Perawat | Customer Service | Koordinator & Kepala Tim'},{Kunci:'Cabang',Nilai:'Cimanggis | Gunung Putri'},{Kunci:'Shift',Nilai:'Pagi | Siang'}],STAF:[],LAPORAN:[],LOG:[],TINDAKLANJUT:[]}; DB={baca:n=>tables[n],bacaLaporan:(a,b)=>tables.LAPORAN.filter(r=>r.Tanggal>=a&&r.Tanggal<=b),tambah:(n,o)=>tables[n].push(Object.assign({_r:tables[n].length+2},o)),ubah:(n,r,o)=>Object.assign(tables[n].find(x=>x._r===r),o),kini:()=>({tgl:'2026-12-26',jam:'17:00'}),tautan:()=>'',pinAcak:()=> '654321',kunciPin:()=> 'test-verifier'};");
+t('migration adds questions, preserves old data',()=>{run('pasangV3_()');assert.equal(run('tables.PERTANYAAN.length'),52);assert.equal(run('tables.PERTANYAAN[0].ID'),'OLD');assert.match(run('tables.SETELAN[0].Nilai'),/Koordinator \| Leader/);assert.equal(run('tables.STAF.length+tables.LAPORAN.length'),0)});
+t('migration idempotent',()=>{run('pasangV3_()');assert.equal(run('tables.PERTANYAAN.length'),52)});
+t('six division groups and legacy retained',()=>assert.equal(run("new Set(v3Bank_().map(q=>q.Divisi)).size"),7));
+t('role fields match exactly',()=>assert.equal(run("JSON.stringify(v3Bank_().filter(x=>x.Divisi==='Koordinator').map(x=>x.Pertanyaan))"),run("JSON.stringify(v3Bank_().filter(x=>x.Divisi==='Leader').map(x=>x.Pertanyaan))")));
+t('valid zero patient report',()=>assert.equal(run("v3Valid('V3_DOK_ENTRI',[])"),true));
+t('reject missing, invalid code, unknown fields',()=>{assert.equal(run("v3Valid('V3_DOK_ENTRI',undefined)"),false);assert.equal(run("v3Valid('V3_DOK_ENTRI',[{kode:'Budi'}])"),false);assert.equal(run("v3Valid('V3_DOK_ENTRI',[{kode:'P-001',nama:'A'}])"),false)});
+run("var row={kode:'P-001',tindakan:'Konsultasi',tujuan:'Evaluasi umum',anamnesis:'Sudah dicatat',skincare:'Sudah dicatat',kesan:'Puas',lifestyle:'Tidak berlaku',followup:'Terjadwal',other:''};");
+t('valid repeat rows',()=>assert.equal(run("v3Valid('V3_DOK_ENTRI',[row,Object.assign({},row,{kode:'P-002'})])"),true));
+t('reject duplicate and invalid enum',()=>{assert.equal(run("v3Valid('V3_DOK_ENTRI',[row,row])"),false);assert.equal(run("v3Valid('V3_DOK_ENTRI',[Object.assign({},row,{kesan:'bogus'})])"),false)});
+t('reject phone and email',()=>{assert.equal(run("v3Valid('V3_DOK_ENTRI',[Object.assign({},row,{other:'081234567890'})])"),false);assert.equal(run("v3Valid('V3_DOK_ENTRI',[Object.assign({},row,{other:'x@y.com'})])"),false)});
+run("var doc={Nama:'DOC_TEST',Akses:'Staf',Divisi:'Dokter',Aktif:'Ya'}, lead={Nama:'LEAD_TEST',Akses:'Leader',Divisi:'Leader',Aktif:'Ya'}, base={tanggal:'2026-12-26',cabang:'Cimanggis',shift:'Pagi',divisi:['Dokter'],jawab:{V3_DOK_ENTRI:[row]}};");
+t('submit persists structured entries',()=>{run('AKSI.kirim(doc,base)');assert.equal(run('tables.LAPORAN.length'),1);assert.equal(run('JSON.parse(tables.LAPORAN[0].Data).find(x=>x.i==="V3_DOK_ENTRI").v[0].kode'),'P-001')});
+t('other user sees aggregate only, owner sees entries',()=>{assert.equal(run("rapikan_(tables.LAPORAN[0],{Nama:'Admin',Akses:'Direktur'}).jawab.find(x=>x.i==='V3_DOK_ENTRI').v"),null);assert.equal(run("rapikan_(tables.LAPORAN[0],doc).jawab.find(x=>x.i==='V3_DOK_ENTRI').v[0].kode"),'P-001')});
+t('unauthorized division rejected',()=>assert.throws(()=>run("AKSI.kirim(doc,Object.assign({},base,{divisi:['Leader']}))")));
+t('revision keeps report id; logs redact entries',()=>{const id=run('tables.LAPORAN[0].ID');run("AKSI.kirim(doc,Object.assign({},base,{id:tables.LAPORAN[0].ID,jawab:{V3_DOK_ENTRI:[]}}))");assert.equal(run('tables.LAPORAN.length'),1);assert.equal(run('tables.LAPORAN[0].ID'),id);assert.equal(run("JSON.parse(tables.LOG[0].Rincian).find(x=>x.i==='V3_DOK_ENTRI').v"),null)});
+t('leader self-only access',()=>{assert.equal(run("atasan_(lead)"),false);assert.equal(run("boleh_(lead,{Nama:'DOC_TEST',Divisi:'Dokter'})"),false);assert.throws(()=>run("AKSI.dasbor(lead,{})"))});
+run("var leadAnswers={};v3Bank_().filter(q=>q.Divisi==='Leader').forEach(q=>{leadAnswers[q.ID]=q.Tipe==='angka'?1:q.Tipe==='rupiah'?100:q.Tipe==='pilihan'?'Selesai':q.Tipe==='teks'?'Catatan uji':999;});leadAnswers.V3_LEAD_REVENUE=850;leadAnswers.V3_LEAD_BUDGET=1000;leadAnswers.V3_LEAD_SELISIH=99999;");
+t('server calculates negative variance, ignores forged input',()=>{run("AKSI.kirim(lead,Object.assign({},base,{divisi:['Leader'],jawab:leadAnswers}))");assert.equal(run("JSON.parse(tables.LAPORAN[1].Data).find(x=>x.i==='V3_LEAD_SELISIH').v"),-150)});
+t('empty count entries accepted for CS and suster',()=>assert.equal(run("v3Valid('V3_CS_ENTRI',[])&&v3Valid('V3_PRW_ENTRI',[])"),true));
+t('legacy form remains available',()=>assert.equal(run("tanyaAktif_().some(x=>x.ID==='OLD')"),true));
+console.log(n+' tests passed');
