@@ -1,4 +1,4 @@
-/*  LAPORAN HARIAN FABELLA - versi 4.1 Mobile
+/*  LAPORAN HARIAN FABELLA - versi 4.2 (gateway candidate)
     Data tersimpan di Google Sheet milik klinik. Staf masuk dengan nama dan PIN, tanpa akun Google.
     Jangan ubah file ini untuk mengganti pertanyaan: pakai menu Pertanyaan di dashboard. */
 var SHEET_ID = '', ZONA = 'Asia/Jakarta';
@@ -1199,3 +1199,29 @@ var HALAMAN = [
 "</html>",
 ""
 ].join("\n");
+
+// V4.2: authenticated server-to-server JSON bridge. The existing doGet/api remains unchanged.
+var GATEWAY_ACTIONS_ = ['masuk','form','dasbor','kirim','keluar','simpanSetelan','hadir','cek','tindak','simpanTanya','urutTanya','simpanStaf','gantiPin'];
+function gatewayOut_(value) { return ContentService.createTextOutput(typeof value === 'string' ? value : JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON); }
+function gatewayFail_() { return gatewayOut_({ok:false,kode:'GATEWAY',pesan:'Gateway tidak tersedia.'}); }
+function gatewayEqual_(a,b) { if (typeof a!=='string'||typeof b!=='string'||a.length!==b.length) return false; var d=0; for(var i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; }
+function doPost(e) {
+  try {
+    var secret=PropertiesService.getScriptProperties().getProperty('FABELLA_GATEWAY_KEY');
+    if(!secret||!/^([a-f0-9]{64})$/.test(secret))return gatewayFail_();
+    if(!e||!e.postData||typeof e.postData.contents!=='string'||e.postData.contents.length>530000)return gatewayFail_();
+    var envelope=JSON.parse(e.postData.contents);
+    if(!envelope||typeof envelope.payload!=='string'||typeof envelope.sig!=='string'||!(/^[a-f0-9]{64}$/).test(envelope.sig))return gatewayFail_();
+    var expected=Utilities.computeHmacSha256Signature(envelope.payload,secret).map(function(n){return ('0'+(n&255).toString(16)).slice(-2);}).join('');
+    if(!gatewayEqual_(expected,envelope.sig))return gatewayFail_();
+    var p=JSON.parse(envelope.payload);
+    if(!p||!Number.isSafeInteger(p.ts)||Math.abs(Date.now()-p.ts)>120000||typeof p.nonce!=='string'||!(/^[a-f0-9-]{36}$/).test(p.nonce))return gatewayFail_();
+    if(p.aksi!=='health'&&GATEWAY_ACTIONS_.indexOf(p.aksi)<0)return gatewayFail_();
+    if(typeof p.token!=='string'||p.token.length>100||!p.data||typeof p.data!=='object'||Array.isArray(p.data))return gatewayFail_();
+    if(p.aksi!=='masuk'&&p.aksi!=='health'&&!p.token)return gatewayFail_();
+    var lock=LockService.getScriptLock(); if(!lock.tryLock(5000))return gatewayFail_();
+    try { var cache=CacheService.getScriptCache(), nonce='gw42:'+p.nonce; if(cache.get(nonce))return gatewayFail_(); cache.put(nonce,'1',300); } finally { lock.releaseLock(); }
+    if(p.aksi==='health')return gatewayOut_({ok:true,data:{version:'4.2',bridge:true}});
+    return gatewayOut_(api(p.aksi,p.token,p.data));
+  } catch(err) { return gatewayFail_(); }
+}
