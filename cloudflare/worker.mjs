@@ -8,7 +8,7 @@ const JSON_HEADERS={...HEADERS,'Content-Type':'application/json; charset=utf-8'}
 const error=(status,kode,pesan)=>new Response(JSON.stringify({ok:false,kode,pesan}),{status,headers:JSON_HEADERS});
 async function limitedText(body,max) {
   if(!body) return '';
-  const reader=body.getReader(); let size=0, out='',decoder=new TextDecoder('utf-8',{fatal:true});
+  const reader=body.getReader(); let size=0, out='',decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:false});
   try {for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>max){await reader.cancel();throw Error('SIZE');}out+=decoder.decode(value,{stream:true});}return out+decoder.decode();}
   finally {reader.releaseLock();}
 }
