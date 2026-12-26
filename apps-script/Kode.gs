@@ -1,4 +1,4 @@
-/*  LAPORAN HARIAN FABELLA - versi 3 (KANDIDAT)
+/*  LAPORAN HARIAN FABELLA - versi 4.1 Mobile
     Data tersimpan di Google Sheet milik klinik. Staf masuk dengan nama dan PIN, tanpa akun Google.
     Jangan ubah file ini untuk mengganti pertanyaan: pakai menu Pertanyaan di dashboard. */
 var SHEET_ID = '', ZONA = 'Asia/Jakarta';
@@ -160,7 +160,8 @@ var V3_FIELDS = {
   V3_PRW_ENTRI: [['kode','Kode entri'],['tindakan','Tindakan'],['kesan','Kesan pasien','kesan'],['anamnesis','Anamnesis','status'],['tujuan','Tujuan treatment (umum)'],['other','Catatan operasional']],
   V3_CS_ENTRI: [['kode','Kode entri'],['hasil','Hasil komunikasi','hasil'],['followup','Follow up','followup'],['respon','Respons tidak dibuka','ya'],['baru','Pasien baru','ya'],['other','Catatan operasional']]
 };
-var V3_OPSI = {status:['Sudah dicatat','Belum dicatat','Tidak berlaku'], kesan:['Puas','Netral','Perlu tindak lanjut','Belum diketahui'], followup:['Sudah','Terjadwal','Perlu follow up','Tidak berlaku'], hasil:['Booking','Belum booking','Batal','Belum ada respons','Selesai'], ya:['Ya','Tidak']};
+V3_FIELDS.V4_KNS_ENTRI = V3_FIELDS.V4_FO_ENTRI = [['kode','Kode entri pasien (pengganti nama)'],['tindakan','Tindakan (umum)'],['skin_goal','Skin goal (umum)'],['anamnesis','Anamnesis','status'],['complaint','Complaint','complaint'],['komentar','Komentar pasien (umum)'],['kesan','Kesan pasien','kesan'],['other','Masukan untuk dokter (operasional)']];
+var V3_OPSI = {status:['Sudah dicatat','Belum dicatat','Tidak berlaku'], kesan:['Puas','Netral','Perlu tindak lanjut','Belum diketahui'], followup:['Sudah','Terjadwal','Perlu follow up','Tidak berlaku'], hasil:['Booking','Belum booking','Batal','Belum ada respons','Selesai'], ya:['Ya','Tidak'], complaint:['Tidak ada','Ada, diteruskan ke tim terkait','Ada, perlu tindak lanjut']};
 function v3Valid(id, rows) {
   var f=V3_FIELDS[id]; if(!f || !Array.isArray(rows) || rows.length>30) return false;
   var seen=Object.create(null);
@@ -174,6 +175,8 @@ function v3Valid(id, rows) {
     });
   });
 }
+function v4ManagerOnly(daftar, divisi) {return divisi.length===1 && divisi[0]==='Manager Klinik' && daftar.some(function(q){return q.Divisi==='Manager Klinik' && /^V4_MGR_/.test(q.ID);});}
+function v4FormQuestions(daftar,divisi){var custom=divisi.indexOf('Manager Klinik')>=0&&daftar.some(function(q){return q.Divisi==='Manager Klinik'&&/^V4_MGR_/.test(q.ID);});return daftar.filter(function(q){if(q.Divisi==='Semua Staf')return !v4ManagerOnly(daftar,divisi);if(divisi.indexOf(q.Divisi)<0)return false;return !(custom&&q.Divisi==='Manager Klinik'&&!/^V4_MGR_/.test(q.ID));});}
 function v3Ringkas(j){return (Array.isArray(j.v)?j.v.length:Number(j.n)||0)+' entri';}
 function v3Selisih(q,jawab){var p=q.ID.replace(/_SELISIH$/,'');var a=jawab[p+'_REVENUE'], b=jawab[p+'_BUDGET'];return kosong(a)||kosong(b)||!isFinite(Number(a))||!isFinite(Number(b))?null:Number(a)-Number(b);}
 
@@ -244,7 +247,8 @@ var AKSI = {
     if (pecah(s.Shift).indexOf(d.shift) < 0) gagal_('Pilih shift dulu.');
     var divisi = punya.filter(function (x) { return Array.isArray(d.divisi) && d.divisi.indexOf(x) >= 0; });
     if (!divisi.length) gagal_('Pilih tugas hari ini dulu.');
-    var tanya = tanyaAktif_().filter(function (q) { return q.Divisi === SEMUA || divisi.indexOf(q.Divisi) >= 0; });
+    var aktif = tanyaAktif_(), tanya = v4FormQuestions(aktif,divisi), tersembunyi=[];
+    var managerCustom=divisi.indexOf('Manager Klinik')>=0&&aktif.some(function(q){return q.Divisi==='Manager Klinik'&&/^V4_MGR_/.test(q.ID);});
     var data = [], tanda = [], ringkas = [];
     tanya.forEach(function (q) {
       if (!tampil(q, tanya, jawab)) return;
@@ -265,9 +269,10 @@ var AKSI = {
       if (q.Tipe === 'ceklist' && q.Wajib === 'Ya' && !Array.isArray(v)) gagal_('Belum diisi: ' + q.Pertanyaan);
       if (kosong(v) && !Array.isArray(v)) { if (q.Wajib === 'Ya') gagal_('Belum diisi: ' + q.Pertanyaan); return; }
       if (['angka', 'rupiah', 'skala'].indexOf(q.Tipe) >= 0 && (!isFinite(Number(v)) || Number(v) < 0)) gagal_('Harus angka: ' + q.Pertanyaan);
+      if (/^V4_/.test(q.ID) && q.Tipe==='angka' && !Number.isSafeInteger(Number(v))) gagal_('Isi jumlah bulat: '+q.Pertanyaan);
       if (q.Tipe === 'skala' && [1,2,3,4,5].indexOf(Number(v)) < 0) gagal_('Skala harus 1 sampai 5: ' + q.Pertanyaan);
       if ((q.Tipe === 'pilihan' && pecah(q.Pilihan).indexOf(v) < 0) || (q.Tipe === 'yatidak' && ['Ya', 'Tidak'].indexOf(v) < 0)) gagal_('Pilihan sudah berubah, isi ulang: ' + q.Pertanyaan);
-      if (q.Tipe === 'teks' && adaDataPribadi(v)) gagal_('Hapus nomor HP atau NIK dari: ' + q.Pertanyaan);
+      if (q.Tipe === 'teks' && (adaDataPribadi(v) || (/^V4_/.test(q.ID) && /[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(v)))) gagal_('Hapus nomor HP atau NIK dari: ' + q.Pertanyaan);
       if (q.Tipe === 'angka' || q.Tipe === 'rupiah' || q.Tipe === 'skala') v = Number(v);
       var t = cocok(q.TindakLanjut, q, v);
       data.push({ i: q.ID, q: q.Pertanyaan, d: q.Divisi, v: v, n: angkaDari(q, v), t: t ? 1 : 0 });
@@ -279,20 +284,21 @@ var AKSI = {
     var lama = semua.filter(function (r) { return r.Cabang === d.cabang; })[0];
     if (d.id && (!lama || lama.ID !== d.id)) gagal_('Cabang atau tanggal laporan tidak bisa diganti. Buat laporan baru untuk cabang lain.');
     if (lama && lama.Status === 'Dicek') gagal_('Laporan ini sudah dicek atasan, jadi tidak bisa diubah lagi.');
-    var isi = { ID: lama ? lama.ID : idBaru_('L'), Tanggal: d.tanggal, Jam: kini.jam, Nama: u.Nama, Divisi: divisi.join(', '), Cabang: d.cabang, Shift: d.shift, Ringkasan: teks_(ringkas.join(' | '), 20000), Tanda: tanda.length,
-      Status: 'Baru', CatatanAtasan: lama ? lama.CatatanAtasan : '', DicekOleh: '', Revisi: lama ? (Number(lama.Revisi) || 0) + 1 : 0, Susulan: lama ? lama.Susulan : (d.tanggal < kini.tgl ? 'Ya' : 'Tidak'), PesanRahasia: teks_(d.rahasia), Data: JSON.stringify(data) };
+    if(lama&&managerCustom){var lamaData;try{lamaData=JSON.parse(lama.Data||'[]');}catch(e){gagal_('Riwayat lama tidak dapat dibaca; hubungi admin.');}if(!Array.isArray(lamaData))gagal_('Riwayat lama tidak sah.');tersembunyi=lamaData.filter(function(j){return (j.d==='Manager Klinik'&&!/^V4_MGR_/.test(j.i))||(j.d===SEMUA&&v4ManagerOnly(aktif,divisi));});data=data.concat(tersembunyi);}
+    var isi = { ID: lama ? lama.ID : idBaru_('L'), Tanggal: d.tanggal, Jam: kini.jam, Nama: u.Nama, Divisi: divisi.join(', '), Cabang: d.cabang, Shift: d.shift, Ringkasan: teks_(ringkas.join(' | '), 20000), Tanda: tanda.length+tersembunyi.filter(function(j){return j.t;}).length,
+      Status: 'Baru', CatatanAtasan: lama ? lama.CatatanAtasan : '', DicekOleh: '', Revisi: lama ? (Number(lama.Revisi) || 0) + 1 : 0, Susulan: lama ? lama.Susulan : (d.tanggal < kini.tgl ? 'Ya' : 'Tidak'), PesanRahasia: v4ManagerOnly(aktif,divisi)&&lama?lama.PesanRahasia:teks_(d.rahasia), Data: JSON.stringify(data) };
     if (isi.Data.length>45000) gagal_('Laporan terlalu panjang. Ringkas catatan operasional.');
     if (lama) { var arsip;try{arsip=JSON.parse(lama.Data||'[]').map(function(j){return j.jenis==='entri'?Object.assign({},j,{v:null}):j;});}catch(e){arsip=[];} catat_(u.Nama, 'Ubah laporan', JSON.stringify(arsip)); DB.ubah('LAPORAN', lama._r, isi); } else DB.tambah('LAPORAN', isi);
     // Tindak lanjut otomatis dari jawaban yang memenuhi aturan
     var tl = lama ? DB.baca('TINDAKLANJUT').filter(function (t) { return t.LaporanID === isi.ID; }) : [];
     tanda.forEach(function (q) {
-      var v = jawab[q.ID], uraian = data.filter(function (a) { var x = tanya.filter(function (z) { return z.ID === a.i; })[0]; return x.Tipe === 'teks' && String(x.TampilJika).split(/!=|=|>|</)[0].trim() === q.ID; }).map(function (a) { return a.v; }).join(' ');
+      var v = jawab[q.ID], uraian = data.filter(function (a) { var x = tanya.filter(function (z) { return z.ID === a.i; })[0]; return x && x.Tipe === 'teks' && String(x.TampilJika).split(/!=|=|>|</)[0].trim() === q.ID; }).map(function (a) { return a.v; }).join(' ');
       var jwb = q.Tipe === 'ceklist' ? 'Belum: ' + pecah(q.Pilihan).filter(function (o) { return (v || []).indexOf(o) < 0; }).join(', ') : String(v) + (q.Tipe === 'angka' && q.Satuan ? ' ' + q.Satuan : '');
       var baris = { ID: idBaru_('T'), Tanggal: d.tanggal, LaporanID: isi.ID, PertanyaanID: q.ID, Nama: u.Nama, Divisi: q.Divisi === SEMUA ? divisi[0] : q.Divisi, Cabang: d.cabang, Masalah: q.Pertanyaan, Uraian: teks_(jwb + (uraian ? '. ' + uraian : '')), Prioritas: q.Prioritas || 'P3', Status: 'Baru', PIC: '', Deadline: '', Catatan: '', Diubah: kini.tgl + ' ' + kini.jam };
       var ada = tl.filter(function (t) { return t.PertanyaanID === q.ID; })[0];
       if (ada) { ada.pakai = 1; if (ada.Uraian !== baris.Uraian) DB.ubah('TINDAKLANJUT', ada._r, { Uraian: baris.Uraian, Cabang: d.cabang, Diubah: baris.Diubah }); } else DB.tambah('TINDAKLANJUT', baris);
     });
-    tl.filter(function (t) { return !t.pakai && t.Status === 'Baru'; }).forEach(function (t) { DB.ubah('TINDAKLANJUT', t._r, { Status: 'Selesai', Catatan: 'Ditutup otomatis: jawaban diperbaiki pelapor.', Diubah: kini.tgl + ' ' + kini.jam }); });
+    tl.filter(function (t) { return !t.pakai && t.Status === 'Baru' && !tersembunyi.some(function(j){return j.i===t.PertanyaanID;}); }).forEach(function (t) { DB.ubah('TINDAKLANJUT', t._r, { Status: 'Selesai', Catatan: 'Ditutup otomatis: jawaban diperbaiki pelapor.', Diubah: kini.tgl + ' ' + kini.jam }); });
     return { id: isi.ID, revisi: isi.Revisi, tanda: tanda.length };
   },
   gantiPin: function (u, d) {
@@ -612,6 +618,33 @@ function pasangV3_(){
 
 
 
+
+/* V4: additive report forms; no staff or existing questions are rewritten. */
+function v4Bank_(){
+  var groups=[["Manager Klinik","MGR",[["REV_CG","Total revenue Cimanggis (CG)","rupiah",true,"","Isi total harian cabang; laporan gabungan cukup sekali per hari."],["REV_GP","Total revenue Gunung Putri (GP)","rupiah",true,"","Isi total harian cabang; laporan gabungan cukup sekali per hari."],["PLANNING","Planning besok","teks"],["TODO","Things to do today","teks"],["SUGGEST","Saran / Suggest","teks",false],["OTHER","Catatan lainnya","teks",false]]],["Kasir","KSR",[["CASH","Cash","rupiah"],["TRANSFER","Transfer","rupiah"],["MANDIRI","Mandiri debit","rupiah"],["BCA","BCA debit","rupiah"],["BRI","BRI debit","rupiah"],["QRIS","QRIS","rupiah"],["CC","Credit card (CC)","rupiah"],["VOID_RP","Nominal void (Rp)","rupiah",true,"","Jumlah transaksi void tetap dicatat di pertanyaan lama."],["DP","DP (uang muka)","rupiah",true,"","Catat DP terpisah; jangan hitung dua kali dalam revenue."],["KOMENTAR","Komentar pasien","teks",false],["SUGGEST","Saran pasien","teks",false],["LAMA","Pasien lama","angka",true,"pasien"],["TOTAL","Jumlah pasien","angka",true,"pasien"]]],["Konsultan","KNS",[["TOTAL","Jumlah pasien","angka",true,"pasien"],["BARU","Pasien baru","angka",true,"pasien"],["LAMA","Pasien lama","angka",true,"pasien"],["KONTROL","Pasien kontrol","angka",true,"pasien","Pasien kontrol dapat termasuk pasien lama; tidak dijumlahkan otomatis."],["COMPLAINT","Complaint (jumlah)","angka",true,"kasus"],["ENTRI","Entri pasien konsultan","entri"]]],["Front Office & Konsultan","FO",[["TOTAL","Jumlah pasien","angka",true,"pasien"],["BARU","Pasien baru","angka",true,"pasien"],["LAMA","Pasien lama","angka",true,"pasien"],["KONTROL","Pasien kontrol","angka",true,"pasien","Pasien kontrol dapat termasuk pasien lama; tidak dijumlahkan otomatis."],["COMPLAINT","Complaint (jumlah)","angka",true,"kasus"],["ENTRI","Entri pasien konsultan","entri"]]],["Kebersihan","KBR",[["PEKERJAAN","List pekerjaan","teks"],["MASUKAN","Masukan","teks",false],["RUSAK","Area / barang rusak","teks",false,"","Jika ada kerusakan berbahaya, laporkan segera kepada atasan."],["TODO","Things to do","teks"],["OTHER","Catatan lainnya","teks",false]]],["Barista","BAR",[["KOPI","Jumlah kopi terjual","angka",true,"gelas"],["TODO","Things to do","teks"],["PLANNING","Planning besok","teks"]]]], out=[], n=0;
+  groups.forEach(function(g){g[2].forEach(function(f){
+    var tipe=f[2], hint=f[5]||'';
+    if(tipe==='entri')hint='Kode P-001 hanya nomor urut. Jangan tulis identitas, kontak, diagnosis, nomor RM atau detail medis.';
+    if(tipe==='teks' && !hint)hint='Catatan operasional umum; jangan masukkan identitas atau detail medis pasien.';
+    out.push({ID:'V4_'+g[1]+'_'+f[0],Divisi:g[0],Urutan:2000+(++n)*10,Pertanyaan:f[1],Tipe:tipe,Pilihan:'',Satuan:f[4]||'',Rekap:['angka','rupiah'].indexOf(tipe)>=0?'Jumlah':'',Wajib:f[3]===false?'Tidak':'Ya',Target:'',Arah:'',TindakLanjut:'',Prioritas:'P3',TampilJika:'',Keterangan:hint,Aktif:'Ya'});
+  });});
+  return out;
+}
+function pasangV4_(){
+  var lock=LockService.getScriptLock();lock.waitLock(25000);
+  try{
+    var existing=DB.baca('PERTANYAAN'), fresh=v4Bank_(), added=0;
+    var setting=DB.baca('SETELAN').filter(function(r){return r.Kunci==='Divisi';})[0];
+    if(!setting)gagal_('SETELAN Divisi belum tersedia; hentikan migrasi.');
+    fresh.forEach(function(q){var old=existing.filter(function(r){return r.ID===q.ID;});if(old.length>1 || old.some(function(r){return r.Divisi!==q.Divisi||r.Tipe!==q.Tipe;}))gagal_('Konflik ID V4: '+q.ID);});
+    fresh.forEach(function(q){if(!existing.some(function(r){return r.ID===q.ID;})){DB.tambah('PERTANYAAN',q);added++;}});
+    var d=pecah(setting.Nilai);
+    ['Manager Klinik','Kasir','Konsultan','Front Office & Konsultan','Kebersihan','Barista'].forEach(function(x){if(d.indexOf(x)<0)d.push(x);});
+    if(d.join(' | ')!==setting.Nilai)DB.ubah('SETELAN',setting._r,{Nilai:d.join(' | ')});
+    SpreadsheetApp.flush();Logger.log('V4: '+added+' pertanyaan tambahan. Akun dan laporan tidak diubah.');
+  }finally{lock.releaseLock();}
+}
+
 /* ===== TAMPILAN (jangan diubah di sini) ===== */
 var HALAMAN = [
 "<!DOCTYPE html>",
@@ -686,6 +719,27 @@ var HALAMAN = [
 ".pinbaru{font:600 34px Outfit,sans-serif;letter-spacing:.14em;padding:16px 0}",
 ".form{background:white;padding:20px;border:1px solid var(--g);border-radius:14px}.kaki{bottom:0;padding-bottom:max(12px,env(safe-area-inset-bottom))}",
 "@media(max-width:620px){.filterlap{grid-template-columns:1fr 1fr}.filterlap label:first-child{grid-column:1/-1}.filterlap button{width:100%}.tlstats{gap:6px;padding:8px}.tlstats button{padding:8px;font-size:13px}.tlstats b{font-size:25px}.form{padding:12px}}",
+"/* V4.1 Mobile: satu aplikasi, navigasi khusus layar sentuh */",
+".nav-mobile{display:none}",
+"@media(max-width:767px){",
+":root{--dock:calc(66px + env(safe-area-inset-bottom,0px))}",
+"body{overflow-x:hidden;-webkit-text-size-adjust:100%}",
+".w{padding-inline:12px}",
+"header .w{min-height:64px;gap:8px}header img{height:auto;width:108px;max-height:32px;object-fit:contain;margin-right:auto}header span{max-width:45%;overflow-wrap:anywhere;text-align:right;font-size:12px;line-height:1.25}header span b{display:block}header button{flex:none;padding:8px 10px}",
+".nav-desktop{display:none}.nav-mobile{display:flex;position:fixed;z-index:10;bottom:0;left:0;right:0;height:var(--dock);padding:5px 9px calc(5px + env(safe-area-inset-bottom,0px));align-items:stretch;background:#fff;border-top:1px solid var(--g);border-bottom:0;box-shadow:0 -4px 20px #231a120c;gap:4px}",
+".nav-mobile button,.nav-mobile summary{flex:1;min-width:0;border:0;border-radius:10px;padding:6px 3px;min-height:50px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px;font-size:11px;font-weight:600;line-height:1.1;text-align:center;color:var(--r2);background:#fff;cursor:pointer;list-style:none}",
+".nav-mobile summary::-webkit-details-marker{display:none}.nav-mobile button[aria-current],.nav-mobile details[open] summary,.nav-mobile summary[data-active]{background:var(--k);color:var(--bt);border:0}",
+".nav-mobile .nav-ico{font-size:21px;line-height:1;display:block;pointer-events:none}",
+".nav-mobile details{flex:1;min-width:0}.nav-mobile details summary{height:100%}",
+".nav-mobile .nav-extra{position:absolute;bottom:calc(100% + 8px);left:10px;right:10px;max-height:55vh;overflow:auto;background:#fff;border:1px solid var(--g);border-radius:14px;padding:8px;box-shadow:0 10px 36px #231a1229;display:grid;grid-template-columns:1fr 1fr;gap:6px}",
+".nav-mobile .nav-extra button{font-size:14px;min-height:52px;border:1px solid var(--g);padding:8px;flex-direction:row;gap:7px}",
+"main{padding:16px 0 calc(var(--dock) + 25px)}main>.w{gap:16px}main section{padding:12px}.dua{gap:16px}h1{font-size:27px}h2{font-size:21px}h3{font-size:17px}.sub{font-size:14px}",
+".msk{max-width:420px;margin:0 auto;padding:clamp(30px,9vh,80px) 24px 24px;gap:20px}.msk img{width:210px;max-width:85%}.msk .p{min-height:52px}",
+".sar .w{gap:8px}.sar label,.filterlap label{font-size:12px}.sar input,.sar select,.filterlap input,.filterlap select{padding-inline:8px;min-width:0;width:100%;font-size:16px}",
+".form{padding:14px 12px}.tn{padding:15px 0;scroll-margin-bottom:calc(var(--dock) + 70px)}.bag{font-size:17px;margin-top:22px;padding:10px 12px}.chip button{padding:8px 12px}.kaki{bottom:var(--dock);padding:10px 0;gap:8px;z-index:3}.kaki .p{min-width:0;font-size:14px;padding-inline:11px;min-height:48px}.kaki .k{font-size:12px}",
+"#info{bottom:calc(var(--dock) + 70px)}dialog{padding:15px;max-height:82vh}.li,.tq{overflow-wrap:anywhere}.c{white-space:normal}.scroll{max-width:100%;overscroll-behavior-inline:contain;-webkit-overflow-scrolling:touch}",
+".bar{grid-template-columns:minmax(0,6rem) minmax(0,1fr) auto;gap:6px;font-size:13px}.tlstats button{overflow-wrap:anywhere}.st{flex-wrap:wrap}.st input{max-width:calc(100% - 116px)}",
+"}",
 "</style>",
 "</head>",
 "<body>",
@@ -740,7 +794,8 @@ var HALAMAN = [
 "  V3_PRW_ENTRI: [['kode','Kode entri'],['tindakan','Tindakan'],['kesan','Kesan pasien','kesan'],['anamnesis','Anamnesis','status'],['tujuan','Tujuan treatment (umum)'],['other','Catatan operasional']],",
 "  V3_CS_ENTRI: [['kode','Kode entri'],['hasil','Hasil komunikasi','hasil'],['followup','Follow up','followup'],['respon','Respons tidak dibuka','ya'],['baru','Pasien baru','ya'],['other','Catatan operasional']]",
 "};",
-"var V3_OPSI = {status:['Sudah dicatat','Belum dicatat','Tidak berlaku'], kesan:['Puas','Netral','Perlu tindak lanjut','Belum diketahui'], followup:['Sudah','Terjadwal','Perlu follow up','Tidak berlaku'], hasil:['Booking','Belum booking','Batal','Belum ada respons','Selesai'], ya:['Ya','Tidak']};",
+"V3_FIELDS.V4_KNS_ENTRI = V3_FIELDS.V4_FO_ENTRI = [['kode','Kode entri pasien (pengganti nama)'],['tindakan','Tindakan (umum)'],['skin_goal','Skin goal (umum)'],['anamnesis','Anamnesis','status'],['complaint','Complaint','complaint'],['komentar','Komentar pasien (umum)'],['kesan','Kesan pasien','kesan'],['other','Masukan untuk dokter (operasional)']];",
+"var V3_OPSI = {status:['Sudah dicatat','Belum dicatat','Tidak berlaku'], kesan:['Puas','Netral','Perlu tindak lanjut','Belum diketahui'], followup:['Sudah','Terjadwal','Perlu follow up','Tidak berlaku'], hasil:['Booking','Belum booking','Batal','Belum ada respons','Selesai'], ya:['Ya','Tidak'], complaint:['Tidak ada','Ada, diteruskan ke tim terkait','Ada, perlu tindak lanjut']};",
 "function v3Valid(id, rows) {",
 "  var f=V3_FIELDS[id]; if(!f || !Array.isArray(rows) || rows.length>30) return false;",
 "  var seen=Object.create(null);",
@@ -754,6 +809,8 @@ var HALAMAN = [
 "    });",
 "  });",
 "}",
+"function v4ManagerOnly(daftar, divisi) {return divisi.length===1 && divisi[0]==='Manager Klinik' && daftar.some(function(q){return q.Divisi==='Manager Klinik' && /^V4_MGR_/.test(q.ID);});}",
+"function v4FormQuestions(daftar,divisi){var custom=divisi.indexOf('Manager Klinik')>=0&&daftar.some(function(q){return q.Divisi==='Manager Klinik'&&/^V4_MGR_/.test(q.ID);});return daftar.filter(function(q){if(q.Divisi==='Semua Staf')return !v4ManagerOnly(daftar,divisi);if(divisi.indexOf(q.Divisi)<0)return false;return !(custom&&q.Divisi==='Manager Klinik'&&!/^V4_MGR_/.test(q.ID));});}",
 "function v3Ringkas(j){return (Array.isArray(j.v)?j.v.length:Number(j.n)||0)+' entri';}",
 "function v3Selisih(q,jawab){var p=q.ID.replace(/_SELISIH$/,'');var a=jawab[p+'_REVENUE'], b=jawab[p+'_BUDGET'];return kosong(a)||kosong(b)||!isFinite(Number(a))||!isFinite(Number(b))?null:Number(a)-Number(b);}",
 "",
@@ -792,7 +849,7 @@ var HALAMAN = [
 "",
 "/* ---------- Masuk ---------- */",
 "function halamanMasuk() {",
-"  $('app').innerHTML = '<form class=\"msk\" id=\"fmasuk\"><img src=\"' + LOGO + '\" alt=\"Fabella Beauty Clinic\"><div><h1>Laporan harian</h1><p class=\"sub\">Masuk dengan nama panggilan dan PIN Anda.</p></div><label class=\"f\">Nama panggilan<input id=\"nama\" autocomplete=\"username\" autocapitalize=\"words\" value=\"' + esc(simpan.ambil('nama') || '') + '\" required></label><label class=\"f\">PIN 6 angka<input id=\"pin\" type=\"password\" inputmode=\"numeric\" maxlength=\"6\" autocomplete=\"current-password\" required></label><button class=\"p\">Masuk</button><p class=\"k\">Lupa PIN? Minta PIN baru ke Direktur.</p></form>';",
+"  $('app').innerHTML = '<form class=\"msk\" id=\"fmasuk\"><img src=\"' + LOGO + '\" alt=\"Fabella Beauty Clinic\"><div><h1>Laporan harian</h1><p class=\"sub\">Masuk dengan nama panggilan dan PIN Anda.</p></div><label class=\"f\">Nama panggilan<input id=\"nama\" autocomplete=\"username\" autocapitalize=\"words\" value=\"' + esc(simpan.ambil('nama') || '') + '\" required></label><label class=\"f\">PIN 6 angka<input id=\"pin\" type=\"password\" inputmode=\"numeric\" maxlength=\"6\" autocomplete=\"current-password\" required></label><button class=\"p\">Masuk</button><p class=\"k\">Lupa PIN? Minta PIN baru ke Direktur.</p><p class=\"k\" style=\"text-align:center\">V4.1 Mobile</p></form>';",
 "}",
 "function masuk(nama, pin) {",
 "  return panggil('masuk', { nama: nama, pin: pin }).then(function (r) { S.token = r.token; S.p = r.profil; S.d = S.f = S.isi = null; S.hari = S.cabang = S.divisi = S.cari = S.lapStatus = ''; S.tlStatus = 'Terbuka'; S.batas = 40; S.tlBatas = 150; simpan.taruh('nama', window.DEMO ? null : r.profil.nama); S.tab = ['Staf','Leader'].indexOf(r.profil.akses)>=0 ? 'isi' : 'ringkas'; muat(); }).catch(diam);",
@@ -814,15 +871,25 @@ var HALAMAN = [
 "  var sampai = S.hari || undefined;",
 "  return panggil('dasbor', { sampai: sampai, dari: sampai ? geser(sampai, 1 - S.rentang) : undefined }).then(function (d) { S.d = d; S.hari = d.sampai; lukis(); }).catch(diam);",
 "}",
+"function navMobile() {",
+"  var all=tabs(), keys=['ringkas','laporan','isi','saya'], prim=keys.map(function(k){return all.filter(function(t){return t[0]===k;})[0];}).filter(Boolean);",
+"  if(!prim.length)prim=all.slice(0,3);",
+"  if(prim.length>3 && all.length>4)prim=prim.slice(0,3);",
+"  var rest=all.filter(function(t){return !prim.some(function(p){return p[0]===t[0];});});",
+"  var glyph={ringkas:'⌂',laporan:'▤',isi:'＋',saya:'◷',divisi:'▥',tindak:'✓',patuh:'◉',tanya:'?',staf:'♙',atur:'⚙'};",
+"  var short={ringkas:'Beranda',laporan:'Laporan',isi:'Isi laporan',saya:'Riwayat'};",
+"  function item(t, compact){return '<button type=\"button\" data-tab=\"'+t[0]+'\"'+(S.tab===t[0]?' aria-current=\"page\"':'')+' aria-label=\"'+esc(t[1])+'\"><span class=\"nav-ico\" aria-hidden=\"true\">'+(glyph[t[0]]||'·')+'</span><span>'+esc(compact?(short[t[0]]||t[1]):t[1])+'</span></button>';}",
+"  return '<nav class=\"nav-mobile\" aria-label=\"Menu HP\">'+prim.map(function(t){return item(t,true);}).join('')+(rest.length?'<details><summary'+(rest.some(function(t){return t[0]===S.tab;})?' data-active=\"true\"':'')+'><span class=\"nav-ico\" aria-hidden=\"true\">☰</span>Menu</summary><div class=\"nav-extra\">'+rest.map(function(t){return item(t,false);}).join('')+'</div></details>':'')+'</nav>';",
+"}",
 "function lukis() {",
 "  if (!S.p) return halamanMasuk();",
 "  var isi = { ringkas: vRingkas, laporan: vLaporan, divisi: vDivisi, tindak: vTindak, patuh: vPatuh, tanya: vTanya, staf: vStaf, atur: vAtur, isi: vIsi, saya: vSaya }[S.tab]();",
 "  var saring = ['ringkas', 'laporan', 'divisi', 'tindak', 'patuh'].indexOf(S.tab) >= 0;",
 "  $('app').innerHTML = '<header><div class=\"w\"><img src=\"' + LOGO + '\" alt=\"Fabella Beauty Clinic\"><span><b>' + esc(S.p.nama) + '</b> ' + esc(S.p.jabatan || S.p.akses) + '</span><button data-a=\"akun\">Akun</button></div></header>' +",
-"    '<nav aria-label=\"Menu\"><div class=\"w\">' + tabs().map(function (t) { return '<button data-tab=\"' + t[0] + '\"' + (S.tab === t[0] ? ' aria-current=\"page\"' : '') + '>' + t[1] + '</button>'; }).join('') + '</div></nav>' +",
+"    '<nav class=\"nav-desktop\" aria-label=\"Menu\"><div class=\"w\">' + tabs().map(function (t) { return '<button data-tab=\"' + t[0] + '\"' + (S.tab === t[0] ? ' aria-current=\"page\"' : '') + '>' + t[1] + '</button>'; }).join('') + '</div></nav>' + navMobile() +",
 "    (saring ? '<div class=\"sar\"><div class=\"w\"><label class=\"f\">Tanggal<input type=\"date\" id=\"shari\" max=\"' + S.d.kini.tgl + '\" value=\"' + S.hari + '\"></label><label class=\"f\">Rentang' + pilih('srentang', [[1, '1 hari'], [7, '7 hari'], [14, '14 hari'], [30, '30 hari'], [60, '60 hari'], [90, '90 hari']], S.rentang) + '</label><label class=\"f\">Cabang' + pilih('scabang', [['', 'Semua cabang']].concat(pecah(S.d.setelan.Cabang)), S.cabang) + '</label><label class=\"f\">Divisi' + pilih('sdivisi', [['', 'Semua divisi']].concat(pecah(S.d.setelan.Divisi)), S.divisi) + '</label></div></div>' : '') +",
 "    '<main><div class=\"w\">' + isi + '</div></main>';",
-"  var n = document.querySelector('nav [aria-current]'); if (n) n.parentNode.scrollLeft = n.offsetLeft - 60;",
+"  var n = document.querySelector('.nav-desktop [aria-current]'); if (n) n.parentNode.scrollLeft = n.offsetLeft - 60;",
 "}",
 "",
 "/* ---------- Hitungan ---------- */",
@@ -1001,7 +1068,7 @@ var HALAMAN = [
 "  S.isi = r ? { id: r.ID, tanggal: tgl, cabang: r.Cabang, shift: r.Shift, divisi: bagi(r.Divisi), jawab: j, rahasia: r.PesanRahasia || '', kunci: r.Status === 'Dicek', lama: r } : { tanggal: tgl, cabang: f.cabang.indexOf(hb) >= 0 ? hb : '', shift: '', divisi: f.profil.divisi.slice(0, f.profil.divisi.length === 1 ? 1 : 0), jawab: {}, rahasia: '' };",
 "  if (id !== 'baru' && dr && !S.isi.kunci && (!r || dr.id === r.ID)) {dr.jawab=Object.assign({},j,dr.jawab);S.isi = Object.assign(S.isi, dr);}",
 "}",
-"function tanyaIsi() { var f = S.f, i = S.isi, t = f.pertanyaan.filter(function (q) { return q.Divisi === 'Semua Staf' || i.divisi.indexOf(q.Divisi) >= 0; }); return { semua: t, tampak: t.filter(function (q) { return tampil(q, t, i.jawab); }) }; }",
+"function tanyaIsi() { var f = S.f, i = S.isi, t = v4FormQuestions(f.pertanyaan,i.divisi); return { semua: t, tampak: t.filter(function (q) { return tampil(q, t, i.jawab); }) }; }",
 "function v3Ent  (q, v) {",
 "  var rows=Array.isArray(v)?v:[];",
 "  return '<div class=\"tn\" id=\"t_'+q.ID+'\"><b>'+esc(q.Pertanyaan)+'</b><p class=\"k\">Kode P-001 adalah nomor urut laporan, bukan nama/nomor rekam medis. Catat detail klinis hanya di sistem rekam medis.</p>'+rows.map(function(r,i){",
@@ -1035,7 +1102,7 @@ var HALAMAN = [
 "  var atas = '<div class=\"form\"><h1>Laporan ' + esc(S.p.nama) + '</h1><p class=\"sub\">' + (i.kunci ? 'Laporan ini sudah dicek atasan, jadi tidak bisa diubah.' : i.id ? 'Laporan sudah terkirim. Anda masih bisa memperbaikinya sebelum dicek atasan.' : 'Isi apa adanya sebelum pulang. Jangan tulis nama, nomor HP, atau foto pasien.') + '</p>' + (i.lama && i.lama.CatatanAtasan ? '<div class=\"kotak\" style=\"margin-top:14px\"><b>Catatan ' + esc(i.lama.DicekOleh || 'atasan') + '</b><p>' + esc(i.lama.CatatanAtasan) + '</p></div>' : '') + '<div style=\"margin-top:16px\">' + chip('tanggal', hr.map(function (h, n) { return [h, n ? tglT(h, 1) : 'Hari ini']; }), i.tanggal, 'Tanggal');",
 "  if (i.kunci) return atas + '</div>' + isiLaporan(i.lama, f.pertanyaan) + '<button style=\"margin-top:20px\" data-a=\"cabanglain\">Tambah laporan cabang lain</button></div>';",
 "  var t = tanyaIsi().tampak, n = terisi();",
-"  return atas + chip('cabang', f.cabang, i.cabang, 'Cabang') + chip('shift', f.shift, i.shift, 'Shift') + (f.profil.divisi.length > 1 ? chip('divisi', f.profil.divisi, i.divisi, 'Tugas hari ini (boleh lebih dari satu)') : '') + '</div>' + (i.divisi.length ? badanForm(t, i.jawab) + '<div class=\"tn\"><b>Pesan khusus untuk Direktur <span class=\"k\">(boleh kosong)</span></b><textarea id=\"rahasia\" maxlength=\"1000\">' + esc(i.rahasia) + '</textarea><p class=\"k\">Tidak terlihat oleh Supervisor dan Manager.</p></div>' : '<p class=\"sub\" style=\"margin-top:20px\">Pilih tugas hari ini untuk membuka pertanyaannya.</p>') + '<div class=\"kaki\"><div><span class=\"k\" id=\"nisi\">' + n.ada + ' dari ' + n.dari + ' terisi</span><progress id=\"pisi\" max=\"' + n.dari + '\" value=\"' + n.ada + '\"></progress></div><button class=\"p\" data-a=\"kirim\">' + (i.id ? 'Kirim perbaikan' : 'Kirim laporan') + '</button></div></div>';",
+"  return atas + chip('cabang', f.cabang, i.cabang, 'Cabang') + chip('shift', f.shift, i.shift, 'Shift') + (f.profil.divisi.length > 1 ? chip('divisi', f.profil.divisi, i.divisi, 'Tugas hari ini (boleh lebih dari satu)') : '') + '</div>' + (i.divisi.length ? badanForm(t, i.jawab) + (v4ManagerOnly(f.pertanyaan,i.divisi)?'':'<div class=\"tn\"><b>Pesan khusus untuk Direktur <span class=\"k\">(boleh kosong)</span></b><textarea id=\"rahasia\" maxlength=\"1000\">' + esc(i.rahasia) + '</textarea><p class=\"k\">Tidak terlihat oleh Supervisor dan Manager.</p></div>') : '<p class=\"sub\" style=\"margin-top:20px\">Pilih tugas hari ini untuk membuka pertanyaannya.</p>') + '<div class=\"kaki\"><div><span class=\"k\" id=\"nisi\">' + n.ada + ' dari ' + n.dari + ' terisi</span><progress id=\"pisi\" max=\"' + n.dari + '\" value=\"' + n.ada + '\"></progress></div><button class=\"p\" data-a=\"kirim\">' + (i.id ? 'Kirim perbaikan' : 'Kirim laporan') + '</button></div></div>';",
 "}",
 "function ubahJawab(id, v, gambar) {",
 "  var sebelum = tanyaIsi().tampak.map(function (q) { return q.ID; }).join(); S.isi.jawab[id] = v; draf(); tanyaIsi().tampak.filter(function(q){return q.Tipe==='selisih';}).forEach(function(q){var el=$('v3calc_'+q.ID), s=v3Selisih(q,S.isi.jawab);if(el)el.textContent=s===null?'Isi revenue dan budget':rp(s);});",
@@ -1047,7 +1114,7 @@ var HALAMAN = [
 "function draf() { var i = S.isi; simpan.taruh('draf:' + S.p.nama + ':' + i.tanggal, { id: i.id, cabang: i.cabang, shift: i.shift, divisi: i.divisi, jawab: Object.keys(i.jawab).reduce(function(o,k){if(!V3_FIELDS[k])o[k]=i.jawab[k];return o;},{}), rahasia: '' }); }",
 "function kirim(tb) {",
 "  var i = S.isi, salah = []; if (!i.cabang) salah.push('cabang'); if (!i.shift) salah.push('shift'); if (!i.divisi.length) salah.push('divisi');",
-"  tanyaIsi().tampak.forEach(function (q) { var v = i.jawab[q.ID]; if(q.Tipe==='entri'){if(!v3Valid(q.ID,v))salah.push(q.ID);return;} if(q.Tipe==='selisih'){if(v3Selisih(q,i.jawab)===null)salah.push(q.ID);return;} if ((q.Wajib === 'Ya' && (q.Tipe === 'ceklist' ? !Array.isArray(v) : kosong(v))) || (q.Tipe === 'teks' && adaDataPribadi(v)) || (['angka', 'rupiah'].indexOf(q.Tipe) >= 0 && !kosong(v) && !(Number(v) >= 0))) salah.push(q.ID); });",
+"  tanyaIsi().tampak.forEach(function (q) { var v = i.jawab[q.ID]; if(q.Tipe==='entri'){if(!v3Valid(q.ID,v))salah.push(q.ID);return;} if(q.Tipe==='selisih'){if(v3Selisih(q,i.jawab)===null)salah.push(q.ID);return;} if (/^V4_/.test(q.ID) && q.Tipe==='angka' && !kosong(v) && !Number.isSafeInteger(Number(v))) {salah.push(q.ID);return;} if ((q.Wajib === 'Ya' && (q.Tipe === 'ceklist' ? !Array.isArray(v) : kosong(v))) || (q.Tipe === 'teks' && adaDataPribadi(v)) || (['angka', 'rupiah'].indexOf(q.Tipe) >= 0 && !kosong(v) && !(Number(v) >= 0))) salah.push(q.ID); });",
 "  document.querySelectorAll('.salah').forEach(function (e) { e.classList.remove('salah'); });",
 "  if (salah.length) { salah.forEach(function (x) { if ($('t_' + x)) $('t_' + x).classList.add('salah'); }); var e = $('t_' + salah[0]); if (e) e.scrollIntoView({ block: 'center' }); return info(salah.length + ' bagian belum diisi atau masih memuat nomor HP.'); }",
 "  tb.disabled = true; var kunciDraf = 'draf:' + S.p.nama + ':' + i.tanggal;",
