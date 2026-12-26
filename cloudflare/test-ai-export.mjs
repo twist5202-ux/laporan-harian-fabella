@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
 import {handle} from './worker.mjs';
-let enabled=true, stagingSheet='SYNTHETIC_SHEET', roles={}, reports=[], reads=0;
-const ctx=vm.createContext({PropertiesService:{getScriptProperties:()=>({getProperty:k=>k==='FABELLA_AI_EXPORT_ENABLED'&&enabled?'true':k==='FABELLA_SHEET_ID'?'SYNTHETIC_SHEET':k==='FABELLA_AI_EXPORT_STAGING_SHEET_ID'?stagingSheet:null})},console});
+let enabled=true, stagingSheet='SYNTHETIC_SHEET', productionSheet=null, roles={}, reports=[], reads=0;
+const ctx=vm.createContext({PropertiesService:{getScriptProperties:()=>({getProperty:k=>k==='FABELLA_AI_EXPORT_ENABLED'&&enabled?'true':k==='FABELLA_SHEET_ID'?'SYNTHETIC_SHEET':k==='FABELLA_AI_EXPORT_STAGING_SHEET_ID'?stagingSheet:k==='FABELLA_AI_EXPORT_PRODUCTION_SHEET_ID'?productionSheet:null})},console});
 vm.runInContext(fs.readFileSync(new URL('../apps-script/Kode.gs',import.meta.url),'utf8'),ctx);
 const catalog=ctx.aiExportCatalog_();
 const answer=(id,v)=>({i:id,q:catalog[id].Pertanyaan,d:catalog[id].Divisi,v,n:999999});
@@ -36,6 +36,7 @@ for(const role of ['Manager','Supervisor','Koordinator','Leader','Staf','admin',
 }
 assert.equal(reads,0);pass('RBAC restricted to authenticated exact Admin/Direktur');
 enabled=false;assert.equal(call('aiExport','Direktur').kode,'DISABLED');assert.equal(reads,0);enabled=true;stagingSheet='OTHER_SHEET';assert.equal(call('aiExport','Direktur').kode,'DISABLED');stagingSheet='SYNTHETIC_SHEET';pass('disabled by default and mismatched staging database denied');
+productionSheet='SYNTHETIC_SHEET';assert.equal(call('aiExport','Admin').kode,'DISABLED');stagingSheet=null;productionSheet='OTHER_SHEET';assert.equal(call('aiExport','Admin').kode,'DISABLED');productionSheet='SYNTHETIC_SHEET';assert.equal(call('aiExport','Admin').ok,true);productionSheet=null;stagingSheet='SYNTHETIC_SHEET';pass('production binding explicitly matched and mixed mode denied');
 const o=call('aiExportOptions','Direktur',{});assert.equal(o.ok,true);assert(!JSON.stringify(o).includes('PRIVATE'));pass('safe filter options');
 const result=call('aiExport','Direktur');assert.equal(result.ok,true);assert.equal(call('aiExport','Admin').ok,true);const a=result.data;
 assert.equal(a.jumlah_laporan_masuk,7);
