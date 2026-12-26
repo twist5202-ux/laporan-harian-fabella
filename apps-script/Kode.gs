@@ -1,4 +1,4 @@
-/*  LAPORAN HARIAN FABELLA - versi 2 (DRAF)
+/*  LAPORAN HARIAN FABELLA - versi 3 (KANDIDAT)
     Data tersimpan di Google Sheet milik klinik. Staf masuk dengan nama dan PIN, tanpa akun Google.
     Jangan ubah file ini untuk mengganti pertanyaan: pakai menu Pertanyaan di dashboard. */
 var SHEET_ID = '', ZONA = 'Asia/Jakarta';
@@ -842,7 +842,7 @@ var HALAMAN = [
 "}",
 "function tingkat(t) { var a = stafWajib().map(function (s) { return statusStaf(s, t); }), y = a.filter(function (x) { return x === 'sudah' || x === 'susulan'; }).length, n = a.filter(function (x) { return x === 'belum'; }).length; return { sudah: y, wajib: y + n, belum: n, persen: y + n ? y / (y + n) * 100 : null }; }",
 "function hariHari() { var a = []; for (var t = S.d.dari; t <= S.d.sampai; t = geser(t, 1)) a.push(t); return a; }",
-"function nilaiQ(id, daftar) { var a = []; daftar.forEach(function (r) { r.jawab.forEach(function (j) { if (j.i === id && j.v !== '' && j.v != null) a.push({ r: r, v: j.v, n: j.n }); }); }); return a; }",
+"function nilaiQ(id, daftar) { var a = []; daftar.forEach(function (r) { r.jawab.forEach(function (j) { if (j.i === id && ((j.jenis==='entri'&&j.n!=null)||(j.v !== '' && j.v != null))) a.push({ r: r, v: j.v, n: j.n }); }); }); return a; }",
 "function rekap(q, a) {",
 "  var n = a.filter(function (x) { return x.n != null; }).map(function (x) { return x.n; }); if (!n.length) return null;",
 "  var t = n.reduce(function (x, y) { return x + y; }, 0);",
