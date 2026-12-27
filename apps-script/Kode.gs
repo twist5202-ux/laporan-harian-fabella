@@ -1,4 +1,4 @@
-/*  LAPORAN HARIAN FABELLA - versi 4.3 (AI export)
+/*  LAPORAN HARIAN FABELLA - versi 4.4 (Admin Customization Center)
     Data tersimpan di Google Sheet milik klinik. Staf masuk dengan nama dan PIN, tanpa akun Google.
     Jangan ubah file ini untuk mengganti pertanyaan: pakai menu Pertanyaan di dashboard. */
 var SHEET_ID = '', ZONA = 'Asia/Jakarta';
@@ -14,7 +14,7 @@ function doGet() {
   return HtmlService.createHtmlOutput(HALAMAN).setTitle('Laporan Harian Fabella')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
-var BACA_SAJA = ['form', 'dasbor', 'aiExportOptions', 'aiExport'];
+var BACA_SAJA = ['form', 'dasbor', 'aiExportOptions', 'aiExport', 'customHistory'];
 function api(aksi, token, data) {
   if (BACA_SAJA.indexOf(aksi) >= 0) return jalankan_(aksi, token, data);
   var kunci = LockService.getScriptLock();
@@ -248,7 +248,7 @@ var AKSI = {
     var divisi = punya.filter(function (x) { return Array.isArray(d.divisi) && d.divisi.indexOf(x) >= 0; });
     if (!divisi.length) gagal_('Pilih tugas hari ini dulu.');
     var aktif = tanyaAktif_(), tanya = v4FormQuestions(aktif,divisi), tersembunyi=[];
-    var managerCustom=divisi.indexOf('Manager Klinik')>=0&&aktif.some(function(q){return q.Divisi==='Manager Klinik'&&/^V4_MGR_/.test(q.ID);});
+    
     var data = [], tanda = [], ringkas = [];
     tanya.forEach(function (q) {
       if (!tampil(q, tanya, jawab)) return;
@@ -284,7 +284,7 @@ var AKSI = {
     var lama = semua.filter(function (r) { return r.Cabang === d.cabang; })[0];
     if (d.id && (!lama || lama.ID !== d.id)) gagal_('Cabang atau tanggal laporan tidak bisa diganti. Buat laporan baru untuk cabang lain.');
     if (lama && lama.Status === 'Dicek') gagal_('Laporan ini sudah dicek atasan, jadi tidak bisa diubah lagi.');
-    if(lama&&managerCustom){var lamaData;try{lamaData=JSON.parse(lama.Data||'[]');}catch(e){gagal_('Riwayat lama tidak dapat dibaca; hubungi admin.');}if(!Array.isArray(lamaData))gagal_('Riwayat lama tidak sah.');tersembunyi=lamaData.filter(function(j){return (j.d==='Manager Klinik'&&!/^V4_MGR_/.test(j.i))||(j.d===SEMUA&&v4ManagerOnly(aktif,divisi));});data=data.concat(tersembunyi);}
+    if(lama){var lamaData;try{lamaData=JSON.parse(lama.Data||'[]');}catch(e){gagal_('Riwayat lama tidak dapat dibaca; hubungi admin.');}if(!Array.isArray(lamaData))gagal_('Riwayat lama tidak sah.');tersembunyi=lamaData.filter(function(j){return j && typeof j.i==='string' && !tanya.some(function(q){return q.ID===j.i;});});data=data.concat(tersembunyi);}
     var isi = { ID: lama ? lama.ID : idBaru_('L'), Tanggal: d.tanggal, Jam: kini.jam, Nama: u.Nama, Divisi: divisi.join(', '), Cabang: d.cabang, Shift: d.shift, Ringkasan: teks_(ringkas.join(' | '), 20000), Tanda: tanda.length+tersembunyi.filter(function(j){return j.t;}).length,
       Status: 'Baru', CatatanAtasan: lama ? lama.CatatanAtasan : '', DicekOleh: '', Revisi: lama ? (Number(lama.Revisi) || 0) + 1 : 0, Susulan: lama ? lama.Susulan : (d.tanggal < kini.tgl ? 'Ya' : 'Tidak'), PesanRahasia: v4ManagerOnly(aktif,divisi)&&lama?lama.PesanRahasia:teks_(d.rahasia), Data: JSON.stringify(data) };
     if (isi.Data.length>45000) gagal_('Laporan terlalu panjang. Ringkas catatan operasional.');
@@ -350,7 +350,7 @@ var AKSI = {
     var k = DB.kini(); DB.ubah('TINDAKLANJUT', t._r, { Status: d.status, Prioritas: d.prioritas, PIC: teks_(d.pic, 60), Deadline: teks_(d.deadline, 10), Catatan: teks_(d.catatan), Diubah: k.tgl + ' ' + k.jam + ' ' + u.Nama }); return {};
   },
   simpanTanya: function (u, d) {
-    if (!pusat_(u)) gagal_('Hanya Direktur dan Manager yang bisa mengubah pertanyaan.');
+    customGuard_(u);
     var q = d.q || {}, semua = DB.baca('PERTANYAAN'), lama = semua.filter(function (x) { return x.ID === q.ID; })[0], o = {};
     KOLOM.PERTANYAAN.forEach(function (k) { o[k] = teks_(q[k] == null && lama ? lama[k] : q[k], 2000); });
     if (!o.Pertanyaan) gagal_('Isi pertanyaannya dulu.');
@@ -364,12 +364,12 @@ var AKSI = {
     if (o.Target && !isFinite(Number(o.Target))) gagal_('Target harus angka.');
     o.Pilihan = pecah(o.Pilihan).join(' | '); o.Wajib = o.Wajib === 'Tidak' ? 'Tidak' : 'Ya'; o.Aktif = o.Aktif === 'Tidak' ? 'Tidak' : 'Ya';
     if (o.TampilJika.split(/!=|=|>|</)[0].trim() === o.ID && o.ID) gagal_('Pertanyaan tidak bisa bergantung pada dirinya sendiri.');
-    if (!lama) { o.ID = idBaru_('Q').replace('-', '_').toUpperCase(); if (!o.Urutan) o.Urutan = String(semua.filter(function (x) { return x.Divisi === o.Divisi; }).reduce(function (m, x) { return Math.max(m, Number(x.Urutan) || 0); }, 0) + 10); DB.tambah('PERTANYAAN', o); }
+    if (!lama) { o.ID = (o.Divisi === 'Manager Klinik' ? 'V4_MGR_CUSTOM_' : 'V4_CUSTOM_') + Utilities.getUuid().replace(/-/g, '').toUpperCase(); if (!o.Urutan) o.Urutan = String(semua.filter(function (x) { return x.Divisi === o.Divisi; }).reduce(function (m, x) { return Math.max(m, Number(x.Urutan) || 0); }, 0) + 10); DB.tambah('PERTANYAAN', o); }
     else DB.ubah('PERTANYAAN', lama._r, o);
     catat_(u.Nama, lama ? 'Ubah pertanyaan' : 'Tambah pertanyaan', JSON.stringify(lama || o)); return { id: o.ID };
   },
   urutTanya: function (u, d) {
-    if (!pusat_(u)) gagal_('Tidak punya akses.');
+    customGuard_(u);
     var semua = DB.baca('PERTANYAAN'); (d.ids || []).forEach(function (id, i) { var q = semua.filter(function (x) { return x.ID === id; })[0]; if (q && Number(q.Urutan) !== (i + 1) * 10) DB.ubah('PERTANYAAN', q._r, { Urutan: String((i + 1) * 10) }); }); return {};
   },
   simpanStaf: function (u, d) {
@@ -646,6 +646,70 @@ function pasangV4_(){
 }
 
 /* ===== TAMPILAN (jangan diubah di sini) ===== */
+
+
+/* V4.4: configuration history; append-only, never restore report rows or staff records. */
+function customGuard_(u) {
+  if (!u || u.Akses !== 'Direktur') gagal_('Customization Center khusus Admin/Direktur.', 'FORBIDDEN');
+}
+function customSnapshot_(q) {
+  if (!q) return null;
+  var o = {}; KOLOM.PERTANYAAN.forEach(function(k){o[k]=String(q[k]==null?'':q[k]);}); return o;
+}
+function customSame_(a,b){return JSON.stringify(customSnapshot_(a))===JSON.stringify(customSnapshot_(b));}
+function customFind_(id){return DB.baca('PERTANYAAN').filter(function(q){return q.ID===id;})[0];}
+function customJournal_(u,before,after,kind){
+  var event={id:Utilities.getUuid(),kind:kind,before:customSnapshot_(before),after:customSnapshot_(after)};
+  catat_(u.Nama,'V44_FORM_CHANGE',JSON.stringify(event)); return event.id;
+}
+function customEvents_(id){
+  return DB.baca('LOG').filter(function(r){return r.Aksi==='V44_FORM_CHANGE';}).map(function(r){
+    try{var e=JSON.parse(r.Rincian);if(e&&e.after&&e.after.ID===id&&typeof e.id==='string')return {id:e.id,kind:e.kind,before:e.before,after:e.after,waktu:r.Waktu,oleh:r.Oleh};}catch(err){} return null;
+  }).filter(Boolean).reverse();
+}
+function customLastManager_(old,next){
+  if(old&&old.Divisi==='Manager Klinik'&&/^V4_MGR_/.test(old.ID)&&old.Aktif==='Ya'&&next.Aktif==='Tidak'&&
+    !DB.baca('PERTANYAAN').some(function(q){return q.ID!==old.ID&&q.Divisi==='Manager Klinik'&&/^V4_MGR_/.test(q.ID)&&q.Aktif==='Ya';}))
+    gagal_('Sisakan minimal satu kolom aktif untuk formulir Manager Klinik.');
+}
+var customLegacySave_=AKSI.simpanTanya;
+AKSI.simpanTanya=function(u,d){
+  customGuard_(u);
+  var q=d.q||{},old=q.ID?customFind_(q.ID):null;
+  if(q.ID&&!old)gagal_('Pertanyaan tidak ditemukan.');
+  if(Object.prototype.hasOwnProperty.call(d,'expected')&&!customSame_(old,d.expected))gagal_('Konfigurasi sudah berubah. Muat ulang dahulu.','CONFLICT');
+  if(old&&(q.Tipe!=null&&q.Tipe!==old.Tipe||q.Divisi!=null&&q.Divisi!==old.Divisi||q.Pilihan!=null&&pecah(q.Pilihan).join(' | ')!==pecah(old.Pilihan).join(' | ')))gagal_('Untuk mengubah tipe, divisi, atau pilihan, buat kolom baru dan nonaktifkan yang lama agar jawaban historis tidak tercampur.');
+  customLastManager_(old,q);
+  var result=customLegacySave_(u,d),after=customFind_(result.id);
+  if(!after)gagal_('Konfigurasi tidak dapat diverifikasi.');
+  customJournal_(u,old,after,old?'edit':'create');
+  return result;
+};
+AKSI.customHistory=function(u,d){
+  customGuard_(u); var q=customFind_(d.id); if(!q)gagal_('Pertanyaan tidak ditemukan.');
+  var events=customEvents_(q.ID).slice(0,20); return {events:events,canRollback:!!events.length&&customSame_(q,events[0].after)};
+};
+AKSI.customRollback=function(u,d){
+  customGuard_(u); var q=customFind_(d.id); if(!q)gagal_('Pertanyaan tidak ditemukan.');
+  var ev=customEvents_(q.ID)[0];
+  if(!ev||ev.id!==d.event||!customSame_(q,ev.after))gagal_('Riwayat tidak lagi cocok. Muat ulang dahulu.','CONFLICT');
+  var next=ev.before||Object.assign({},customSnapshot_(q),{Aktif:'Tidak'});
+  customLastManager_(q,next);
+  DB.ubah('PERTANYAAN',q._r,customSnapshot_(next));
+  customJournal_(u,q,customFind_(q.ID),'rollback'); return {};
+};
+var customLegacyOrder_=AKSI.urutTanya;
+AKSI.urutTanya=function(u,d){
+  customGuard_(u);var ids=d.ids,all=DB.baca('PERTANYAAN');
+  if(!Array.isArray(ids)||!ids.length||ids.length>1000||new Set(ids).size!==ids.length)gagal_('Urutan tidak sah.');
+  var first=all.filter(function(q){return q.ID===ids[0];})[0];if(!first)gagal_('Pertanyaan tidak ditemukan.');
+  var group=all.filter(function(q){return q.Divisi===first.Divisi;});
+  if(group.length!==ids.length||ids.some(function(id){return !group.some(function(q){return q.ID===id;});}))gagal_('Urutan harus mencakup satu divisi lengkap.');
+  var result=customLegacyOrder_(u,d);
+  catat_(u.Nama,'V44_FORM_ORDER',JSON.stringify({divisi:first.Divisi,sebelum:group.map(function(q){return {id:q.ID,urutan:q.Urutan};}),sesudah:ids}));
+  return result;
+};
+
 var HALAMAN = [
 "<!DOCTYPE html>",
 "<html lang=\"id\">",
@@ -860,7 +924,7 @@ var HALAMAN = [
 "function tabs() {",
 "  var a = [];",
 "  if (['Staf','Leader'].indexOf(S.p.akses)<0) a.push(['ringkas', 'Ringkasan'], ['laporan', 'Laporan'], ['divisi', 'Angka per divisi'], ['tindak', 'Tindak lanjut'], ['patuh', 'Kepatuhan']);",
-"  if (pusatK()) a.push(['tanya', 'Pertanyaan']);",
+"  if (S.p.akses === 'Direktur') a.push(['tanya', 'Customization Center']);",
 "  if (S.p.akses === 'Direktur') a.push(['staf', 'Staf & PIN'], ['atur', 'Pengaturan']);",
 "  if (S.p.divisi.length) a.push(['isi', 'Isi laporan'], ['saya', 'Riwayat saya']);",
 "  return a;",
@@ -1034,15 +1098,22 @@ var HALAMAN = [
 "var jenisT = function (t) { return (JENIS.filter(function (j) { return j[0] === t; })[0] || ['', t])[1]; };",
 "function vTanya() {",
 "  var a = S.d.pertanyaan.filter(function (q) { return q.Divisi === S.bank; }), opsi = ['Semua Staf'].concat(pecah(S.d.setelan.Divisi)), h = a.filter(function (q) { return q.Aktif === 'Ya'; }).length;",
-"  return '<div class=\"br a\"><div><h1>Pertanyaan ' + esc(S.bank === 'Semua Staf' ? 'untuk semua staf' : S.bank) + '</h1><p class=\"sub\">' + h + ' aktif. Perubahan langsung berlaku di formulir staf dan tidak mengubah laporan lama.</p></div><div class=\"br\"><button data-a=\"coba\">Lihat formulirnya</button><button class=\"p\" data-ubahq=\"\">Tambah pertanyaan</button></div></div><div class=\"chip\">' + opsi.map(function (d) { return '<button data-bank=\"' + esc(d) + '\" aria-pressed=\"' + (d === S.bank) + '\">' + esc(d) + '</button>'; }).join('') + '</div><section>' + (a.map(function (q, i) {",
-"    return '<div class=\"tq ' + (q.Aktif === 'Ya' ? '' : 'off') + '\"><div class=\"ur\"><button data-geser=\"' + i + '|-1\" aria-label=\"Naikkan\"' + (i ? '' : ' disabled') + '>▲</button><button data-geser=\"' + i + '|1\" aria-label=\"Turunkan\"' + (i < a.length - 1 ? '' : ' disabled') + '>▼</button></div><div><b>' + esc(q.Pertanyaan) + '</b><div class=\"k\">' + jenisT(q.Tipe) + (q.Satuan ? ' (' + esc(q.Satuan) + ')' : '') + (q.Wajib === 'Ya' ? ', wajib' : ', boleh kosong') + (q.Target !== '' ? ', target ' + esc(q.Target) : '') + (q.TampilJika ? ', pertanyaan lanjutan' : '') + (q.TindakLanjut ? ', tindak lanjut ' + esc(q.Prioritas) : '') + '</div></div><div class=\"br\"><button data-ubahq=\"' + esc(q.ID) + '\">Ubah</button><button data-aktif=\"' + esc(q.ID) + '\">' + (q.Aktif === 'Ya' ? 'Matikan' : 'Aktifkan') + '</button></div></div>';",
+"  return '<div class=\"br a\"><div><h1>Form Builder · ' + esc(S.bank === 'Semua Staf' ? 'untuk semua staf' : S.bank) + '</h1><p class=\"sub\">' + h + ' aktif. Atur kolom, KPI dan kondisi per divisi. Tinjau sebelum simpan; laporan lama tetap tersimpan.</p></div><div class=\"br\"><button data-a=\"coba\">Lihat formulirnya</button><button class=\"p\" data-ubahq=\"\">Tambah kolom</button></div></div><div class=\"chip\">' + opsi.map(function (d) { return '<button data-bank=\"' + esc(d) + '\" aria-pressed=\"' + (d === S.bank) + '\">' + esc(d) + '</button>'; }).join('') + '</div><section>' + (a.map(function (q, i) {",
+"    return '<div class=\"tq ' + (q.Aktif === 'Ya' ? '' : 'off') + '\"><div class=\"ur\"><button data-geser=\"' + i + '|-1\" aria-label=\"Naikkan\"' + (i ? '' : ' disabled') + '>▲</button><button data-geser=\"' + i + '|1\" aria-label=\"Turunkan\"' + (i < a.length - 1 ? '' : ' disabled') + '>▼</button></div><div><b>' + esc(q.Pertanyaan) + '</b><div class=\"k\">' + jenisT(q.Tipe) + (q.Satuan ? ' (' + esc(q.Satuan) + ')' : '') + (q.Wajib === 'Ya' ? ', wajib' : ', boleh kosong') + (q.Target !== '' ? ', target ' + esc(q.Target) : '') + (q.TampilJika ? ', pertanyaan lanjutan' : '') + (q.TindakLanjut ? ', tindak lanjut ' + esc(q.Prioritas) : '') + '</div></div><div class=\"br\"><button data-ubahq=\"' + esc(q.ID) + '\">Ubah</button><button data-customhist=\"' + esc(q.ID) + '\">Riwayat</button><button data-aktif=\"' + esc(q.ID) + '\">' + (q.Aktif === 'Ya' ? 'Matikan' : 'Aktifkan') + '</button></div></div>';",
 "  }).join('') || '<p class=\"sub\">Belum ada pertanyaan. Tambahkan yang pertama.</p>') + '</section>';",
 "}",
-"function bukaTanya(id) {",
-"  var q = S.d.pertanyaan.filter(function (x) { return x.ID === id; })[0] || { ID: '', Divisi: S.bank, Pertanyaan: '', Tipe: 'angka', Pilihan: '', Satuan: '', Rekap: 'Jumlah', Wajib: 'Ya', Target: '', Arah: '', TindakLanjut: '', Prioritas: 'P2', TampilJika: '', Keterangan: '', Aktif: 'Ya' };",
-"  S.q = q; var tj = String(q.TampilJika).match(/^([A-Za-z0-9_]+)\\s*(!=|=|>|<)(.*)$/) || ['', '', '=', ''];",
-"  dialog('<h2>' + (id ? 'Ubah pertanyaan' : 'Tambah pertanyaan') + '</h2><p class=\"k\" style=\"margin:6px 0 14px\">' + (id ? 'Kalau maknanya berubah, lebih baik matikan yang lama lalu tambah baru supaya grafiknya tidak tercampur.' : '') + '</p><div class=\"g2\"><label class=\"f l\">Pertanyaan<input id=\"qt\" value=\"' + esc(q.Pertanyaan) + '\"></label><label class=\"f\">Divisi' + pilih('qd', ['Semua Staf'].concat(pecah(S.d.setelan.Divisi)), q.Divisi) + '</label><label class=\"f\">Jenis jawaban' + pilih('qj', JENIS, q.Tipe) + '</label><label class=\"f l\" id=\"wpil\">Pilihan jawaban, satu per baris<textarea id=\"qp\">' + esc(pecah(q.Pilihan).join('\\n')) + '</textarea></label><label class=\"f wang\">Satuan<input id=\"qs\" value=\"' + esc(q.Satuan) + '\" placeholder=\"pasien, menit, konten\"></label><label class=\"f wang\">Cara merekap' + pilih('qr', [['Jumlah', 'Dijumlahkan'], ['Rata-rata', 'Dirata-rata']], q.Rekap || 'Jumlah') + '</label><label class=\"f wtar\">Target per laporan (boleh kosong)<input id=\"qg\" inputmode=\"decimal\" value=\"' + esc(q.Target) + '\"></label><label class=\"f wtar\">Yang lebih baik' + pilih('qa', [['', 'Makin tinggi'], ['Turun', 'Makin rendah']], q.Arah === 'Turun' ? 'Turun' : '') + '</label><label class=\"f\">Wajib diisi?' + pilih('qw', [['Ya', 'Wajib'], ['Tidak', 'Boleh kosong']], q.Wajib) + '</label><label class=\"f\">Petunjuk kecil di bawah pertanyaan<input id=\"qk\" value=\"' + esc(q.Keterangan) + '\"></label><label class=\"f\">Jadi tindak lanjut kalau jawabannya<input id=\"qf\" value=\"' + esc(q.TindakLanjut) + '\" placeholder=\"kosong = tidak pernah\"></label><label class=\"f\">Prioritas' + pilih('qpr', [['P0', 'P0 Kritis'], ['P1', 'P1 Penting'], ['P2', 'P2 Minggu ini'], ['P3', 'P3 Pengembangan']], q.Prioritas || 'P2') + '</label><p class=\"k l\">Contoh aturan: <b>=Tidak</b>, <b>!=Pas</b>, <b>&gt;0</b>, <b>&lt;5</b>, <b>kurang</b> (ceklis belum lengkap), <b>isi</b> (ada tulisannya).</p><label class=\"f l\">Hanya muncul kalau pertanyaan ini' + pilih('qi', [['', 'Selalu muncul']].concat(S.d.pertanyaan.filter(function (x) { return x.Divisi === q.Divisi && x.ID !== q.ID; }).map(function (x) { return [x.ID, x.Pertanyaan]; })), tj[1]) + '</label><label class=\"f\">dijawab' + pilih('qo', [['=', 'sama dengan'], ['!=', 'selain'], ['>', 'lebih dari'], ['<', 'kurang dari']], tj[2]) + '</label><label class=\"f\">nilai<input id=\"qn\" value=\"' + esc(tj[3]) + '\"></label></div><div class=\"br\" style=\"margin-top:16px\"><button class=\"p\" data-a=\"simpanq\">Simpan</button></div>');",
+"function bukaTanya(id, draft) {",
+"  var original = S.d.pertanyaan.filter(function (x) { return x.ID === id; })[0] || { ID: '', Divisi: S.bank, Pertanyaan: '', Tipe: 'angka', Pilihan: '', Satuan: '', Rekap: 'Jumlah', Wajib: 'Ya', Target: '', Arah: '', TindakLanjut: '', Prioritas: 'P2', TampilJika: '', Keterangan: '', Aktif: 'Ya' };",
+"  var q = draft || original; S.q = q; S.qOriginal = id ? original : null; var tj = String(q.TampilJika).match(/^([A-Za-z0-9_]+)\\s*(!=|=|>|<)(.*)$/) || ['', '', '=', ''];",
+"  dialog('<h2>' + (id ? 'Ubah pertanyaan' : 'Tambah pertanyaan') + '</h2><p class=\"k\" style=\"margin:6px 0 14px\">' + (id ? 'Kalau maknanya berubah, lebih baik matikan yang lama lalu tambah baru supaya grafiknya tidak tercampur.' : '') + '</p><div class=\"g2\"><label class=\"f l\">Pertanyaan<input id=\"qt\" value=\"' + esc(q.Pertanyaan) + '\"></label><label class=\"f\">Divisi' + pilih('qd', ['Semua Staf'].concat(pecah(S.d.setelan.Divisi)), q.Divisi) + '</label><label class=\"f\">Jenis jawaban' + pilih('qj', JENIS, q.Tipe) + '</label><label class=\"f l\" id=\"wpil\">Pilihan jawaban, satu per baris<textarea id=\"qp\">' + esc(pecah(q.Pilihan).join('\\n')) + '</textarea></label><label class=\"f wang\">Satuan<input id=\"qs\" value=\"' + esc(q.Satuan) + '\" placeholder=\"pasien, menit, konten\"></label><label class=\"f wang\">Cara merekap' + pilih('qr', [['Jumlah', 'Dijumlahkan'], ['Rata-rata', 'Dirata-rata']], q.Rekap || 'Jumlah') + '</label><label class=\"f wtar\">Target per laporan (boleh kosong)<input id=\"qg\" inputmode=\"decimal\" value=\"' + esc(q.Target) + '\"></label><label class=\"f wtar\">Yang lebih baik' + pilih('qa', [['', 'Makin tinggi'], ['Turun', 'Makin rendah']], q.Arah === 'Turun' ? 'Turun' : '') + '</label><label class=\"f\">Wajib diisi?' + pilih('qw', [['Ya', 'Wajib'], ['Tidak', 'Boleh kosong']], q.Wajib) + '</label><label class=\"f\">Petunjuk kecil di bawah pertanyaan<input id=\"qk\" value=\"' + esc(q.Keterangan) + '\"></label><label class=\"f\">Jadi tindak lanjut kalau jawabannya<input id=\"qf\" value=\"' + esc(q.TindakLanjut) + '\" placeholder=\"kosong = tidak pernah\"></label><label class=\"f\">Prioritas' + pilih('qpr', [['P0', 'P0 Kritis'], ['P1', 'P1 Penting'], ['P2', 'P2 Minggu ini'], ['P3', 'P3 Pengembangan']], q.Prioritas || 'P2') + '</label><p class=\"k l\">Contoh aturan: <b>=Tidak</b>, <b>!=Pas</b>, <b>&gt;0</b>, <b>&lt;5</b>, <b>kurang</b> (ceklis belum lengkap), <b>isi</b> (ada tulisannya).</p><label class=\"f l\">Hanya muncul kalau pertanyaan ini' + pilih('qi', [['', 'Selalu muncul']].concat(S.d.pertanyaan.filter(function (x) { return x.Divisi === q.Divisi && x.ID !== q.ID; }).map(function (x) { return [x.ID, x.Pertanyaan]; })), tj[1]) + '</label><label class=\"f\">dijawab' + pilih('qo', [['=', 'sama dengan'], ['!=', 'selain'], ['>', 'lebih dari'], ['<', 'kurang dari']], tj[2]) + '</label><label class=\"f\">nilai<input id=\"qn\" value=\"' + esc(tj[3]) + '\"></label></div><div class=\"br\" style=\"margin-top:16px\"><button class=\"p\" data-a=\"simpanq\">Preview perubahan</button></div>');",
 "  aturJenis();",
+"}",
+"function customPreview(q){",
+"  var sample=Object.assign({},q,{ID:q.ID||'V44_PREVIEW'});",
+"  dialog('<h2>Preview perubahan</h2><p class=\"k\">'+esc(q.Divisi)+' · '+esc(jenisT(q.Tipe))+' · '+(q.Wajib==='Ya'?'Wajib':'Opsional')+'</p><div class=\"contoh\">'+badanForm([sample],{})+'</div><p class=\"k\">Perubahan berlaku setelah diterapkan. Kolom baru yang belum disetujui untuk ekspor AI tidak ikut diekspor.</p><div class=\"br\"><button data-a=\"customBack\">Kembali</button><button class=\"p\" data-a=\"customApply\">Terapkan perubahan</button></div>');",
+"}",
+"function customHistory(id){",
+"  return panggil('customHistory',{id:id}).then(function(r){var a=r.events||[];dialog('<h2>Riwayat kolom</h2>'+ (a.map(function(e,i){return '<section><b>'+esc(e.waktu)+' · '+esc(e.oleh)+'</b><p class=\"k\">'+esc(e.kind)+' · '+esc(e.after.Pertanyaan)+' ('+esc(e.after.Aktif)+')</p>'+ (i===0&&r.canRollback?'<button data-customrollback=\"'+esc(id)+'\" data-event=\"'+esc(e.id)+'\">Pulihkan sebelum perubahan ini</button>':'')+'</section>';}).join('')||'<p>Belum ada riwayat V4.4.</p>')+'<p class=\"k\">Pemulihan hanya mengubah konfigurasi, bukan laporan.</p>');}).catch(diam);",
 "}",
 "function aturJenis() { var j = $('qj').value, ang = j === 'angka' || j === 'rupiah'; $('wpil').hidden = !(j === 'pilihan' || j === 'ceklist'); document.querySelectorAll('.wang').forEach(function (e) { e.hidden = !ang; }); document.querySelectorAll('.wtar').forEach(function (e) { e.hidden = j === 'pilihan' || j === 'teks'; }); }",
 "",
@@ -1053,7 +1124,7 @@ var HALAMAN = [
 "function bukaStaf(nama) {",
 "  var s = S.d.staf.filter(function (x) { return x.Nama === nama; })[0] || { Nama: '', Jabatan: '', Divisi: '', Akses: 'Staf', Lingkup: '', HomeBase: 'Rolling', HariLibur: '', WajibHarian: 'Ya', Aktif: 'Ya', Catatan: '' }, c = pecah(S.d.setelan.Cabang), cen = function (n, o, v) { return '<div class=\"chip\" id=\"' + n + '\">' + o.map(function (x) { return '<button type=\"button\" data-cen value=\"' + esc(x) + '\" aria-pressed=\"' + (bagi(v).indexOf(x) >= 0) + '\">' + esc(x) + '</button>'; }).join('') + '</div>'; };",
 "  S.s = nama;",
-"  dialog('<h2>' + (nama ? esc(nama) : 'Tambah staf') + '</h2><div class=\"g2\" style=\"margin-top:14px\"><label class=\"f\">Nama panggilan<input id=\"snama\" value=\"' + esc(s.Nama) + '\"' + (nama ? ' disabled' : '') + '></label><label class=\"f\">Jabatan<input id=\"sjab\" value=\"' + esc(s.Jabatan) + '\"></label><div class=\"l\"><p class=\"k\">Divisi formulir (boleh lebih dari satu untuk staf rangkap)</p>' + cen('sdiv', pecah(S.d.setelan.Divisi), s.Divisi) + '</div><label class=\"f\">Hak akses' + pilih('sakses', [['Staf', 'Staf: isi laporan sendiri'], ['Koordinator', 'Koordinator: lihat divisinya'], ['Leader', 'Leader: isi laporan sendiri'], ['Supervisor', 'Supervisor: periksa cabangnya'], ['Manager', 'Manager: semua cabang, ubah pertanyaan'], ['Direktur', 'Direktur: semua']], s.Akses) + '</label><label class=\"f\">Cabang (Supervisor) atau divisi (Koordinator) yang dilihat<input id=\"sling\" value=\"' + esc(s.Lingkup) + '\"></label><label class=\"f\">Home base' + pilih('shome', ['Rolling'].concat(c), s.HomeBase || 'Rolling') + '</label><label class=\"f\">Wajib lapor setiap hari kerja?' + pilih('swajib', [['Ya', 'Ya'], ['Tidak', 'Tidak, hanya saat bertugas']], s.WajibHarian) + '</label><div class=\"l\"><p class=\"k\">Hari libur tetap</p>' + cen('slibur', HR, s.HariLibur) + '</div><label class=\"f\">Akun' + pilih('saktif', [['Ya', 'Aktif'], ['Tidak', 'Nonaktif']], s.Aktif) + '</label><label class=\"f\">Catatan<input id=\"scat\" value=\"' + esc(s.Catatan) + '\"></label></div><div class=\"br\" style=\"margin-top:16px\"><button class=\"p\" data-a=\"simpans\">Simpan</button>' + (nama ? '<button data-a=\"pinbaru\">Simpan dan buat PIN baru</button>' : '') + '</div>');",
+"  dialog('<h2>' + (nama ? esc(nama) : 'Tambah staf') + '</h2><div class=\"g2\" style=\"margin-top:14px\"><label class=\"f\">Nama panggilan<input id=\"snama\" value=\"' + esc(s.Nama) + '\"' + (nama ? ' disabled' : '') + '></label><label class=\"f\">Jabatan<input id=\"sjab\" value=\"' + esc(s.Jabatan) + '\"></label><div class=\"l\"><p class=\"k\">Divisi formulir (boleh lebih dari satu untuk staf rangkap)</p>' + cen('sdiv', pecah(S.d.setelan.Divisi), s.Divisi) + '</div><label class=\"f\">Hak akses' + pilih('sakses', [['Staf', 'Staf: isi laporan sendiri'], ['Koordinator', 'Koordinator: lihat divisinya'], ['Leader', 'Leader: isi laporan sendiri'], ['Supervisor', 'Supervisor: periksa cabangnya'], ['Manager', 'Manager: semua cabang'], ['Direktur', 'Direktur: semua']], s.Akses) + '</label><label class=\"f\">Cabang (Supervisor) atau divisi (Koordinator) yang dilihat<input id=\"sling\" value=\"' + esc(s.Lingkup) + '\"></label><label class=\"f\">Home base' + pilih('shome', ['Rolling'].concat(c), s.HomeBase || 'Rolling') + '</label><label class=\"f\">Wajib lapor setiap hari kerja?' + pilih('swajib', [['Ya', 'Ya'], ['Tidak', 'Tidak, hanya saat bertugas']], s.WajibHarian) + '</label><div class=\"l\"><p class=\"k\">Hari libur tetap</p>' + cen('slibur', HR, s.HariLibur) + '</div><label class=\"f\">Akun' + pilih('saktif', [['Ya', 'Aktif'], ['Tidak', 'Nonaktif']], s.Aktif) + '</label><label class=\"f\">Catatan<input id=\"scat\" value=\"' + esc(s.Catatan) + '\"></label></div><div class=\"br\" style=\"margin-top:16px\"><button class=\"p\" data-a=\"simpans\">Simpan</button>' + (nama ? '<button data-a=\"pinbaru\">Simpan dan buat PIN baru</button>' : '') + '</div>');",
 "}",
 "function vAtur() {",
 "  var s = S.d.setelan, b = function (k) { return pecah(s[k]).join('\\n'); };",
@@ -1161,7 +1232,9 @@ var HALAMAN = [
 "  var beres = function (p) { return function () { tutup(); S.f = null; info(p); muat(); }; };",
 "  if (d.cek) return panggil('cek', { id: d.id, status: d.cek, catatan: $('ccat').value }).then(beres('Tersimpan.')).catch(diam);",
 "  if (d.simpantl) return panggil('tindak', { id: d.simpantl, status: $('tst').value, prioritas: $('tpr').value, pic: $('tpic').value, deadline: $('tdl').value, catatan: $('tcat').value }).then(beres('Tindak lanjut tersimpan.')).catch(diam);",
-"  if (d.aktif) { q = S.d.pertanyaan.filter(function (x) { return x.ID === d.aktif; })[0]; return panggil('simpanTanya', { q: Object.assign({}, q, { Aktif: q.Aktif === 'Ya' ? 'Tidak' : 'Ya' }) }).then(beres('Tersimpan.')).catch(diam); }",
+"  if (d.customhist) return customHistory(d.customhist);",
+"  if (d.customrollback) { if (!confirm('Pulihkan konfigurasi sebelumnya? Laporan lama tidak akan dihapus.')) return; return panggil('customRollback',{id:d.customrollback,event:d.event}).then(beres('Konfigurasi dipulihkan.')).catch(diam); }",
+"  if (d.aktif) { q = S.d.pertanyaan.filter(function (x) { return x.ID === d.aktif; })[0]; return panggil('simpanTanya', { expected:q, q: Object.assign({}, q, { Aktif: q.Aktif === 'Ya' ? 'Tidak' : 'Ya' }) }).then(beres('Tersimpan.')).catch(diam); }",
 "  if (d.geser) { a = S.d.pertanyaan.filter(function (x) { return x.Divisi === S.bank; }).map(function (x) { return x.ID; }); v = d.geser.split('|').map(Number); a.splice(v[0] + v[1], 0, a.splice(v[0], 1)[0]); return panggil('urutTanya', { ids: a }).then(beres('Urutan diubah.')).catch(diam); }",
 "  if (d.ubahhadir) { v = d.ubahhadir.split('|'); return dialog('<h2>' + esc(v[0]) + ', ' + tglT(v[1]) + '</h2><div class=\"chip\" style=\"margin-top:14px\">' + ['Masuk', 'Libur', 'Cuti', 'Sakit', 'Izin'].map(function (x) { return '<button data-sethadir=\"' + esc(d.ubahhadir) + '|' + x + '\">' + x + '</button>'; }).join('') + '</div>'); }",
 "  if (d.sethadir) { v = d.sethadir.split('|'); return panggil('hadir', { nama: v[0], tanggal: v[1], status: v[2] }).then(beres('Tersimpan.')).catch(diam); }",
@@ -1183,8 +1256,10 @@ var HALAMAN = [
 "    case 'rangkum': return salin(teksRangkuman()); case 'csv': return salin(csv());",
 "    case 'ingatkan': a = stafWajib().filter(function (s) { return statusStaf(s, S.hari) === 'belum'; }).map(function (s) { return s.Nama; }); return salin('Halo tim, laporan harian ' + tglT(S.hari) + ' yang belum masuk: ' + a.join(', ') + '. Mohon diisi sebelum pulang ya. Kalau sedang libur, kabari Supervisor. Terima kasih.');",
 "    case 'kirim': return kirim(b); case 'cabanglain': mulaiIsi(i.tanggal, 'baru'); return lukis();",
-"    case 'coba': a = S.d.pertanyaan.filter(function (x) { return x.Divisi === S.bank && x.Aktif === 'Ya'; }); return dialog('<h2>Contoh formulir</h2><p class=\"k\">Semua pertanyaan ditampilkan, termasuk pertanyaan lanjutan. Tidak bisa diisi di sini.</p><div class=\"contoh\">' + badanForm(a, {}) + '</div>');",
-"    case 'simpanq': q = Object.assign({}, S.q, { Pertanyaan: $('qt').value, Divisi: $('qd').value, Tipe: $('qj').value, Pilihan: $('qp').value.split('\\n').join(' | '), Satuan: $('qs').value, Rekap: $('qr').value, Target: $('qg').value.replace(',', '.'), Arah: $('qa').value, Wajib: $('qw').value, Keterangan: $('qk').value, TindakLanjut: $('qf').value, Prioritas: $('qpr').value, TampilJika: $('qi').value ? $('qi').value + $('qo').value + $('qn').value.trim() : '' }); S.bank = q.Divisi; return panggil('simpanTanya', { q: q }).then(beres('Pertanyaan tersimpan.')).catch(diam);",
+"    case 'coba': a = S.bank === 'Semua Staf' ? S.d.pertanyaan.filter(function(x){return x.Divisi===S.bank&&x.Aktif==='Ya';}) : v4FormQuestions(S.d.pertanyaan.filter(function(x){return x.Aktif==='Ya';}),[S.bank]); return dialog('<h2>Contoh formulir</h2><p class=\"k\">Semua pertanyaan ditampilkan, termasuk pertanyaan lanjutan. Tidak bisa diisi di sini.</p><div class=\"contoh\">' + badanForm(a, {}) + '</div>');",
+"    case 'simpanq': q = Object.assign({}, S.q, { Pertanyaan: $('qt').value, Divisi: $('qd').value, Tipe: $('qj').value, Pilihan: $('qp').value.split('\\n').join(' | '), Satuan: $('qs').value, Rekap: $('qr').value, Target: $('qg').value.replace(',', '.'), Arah: $('qa').value, Wajib: $('qw').value, Keterangan: $('qk').value, TindakLanjut: $('qf').value, Prioritas: $('qpr').value, TampilJika: $('qi').value ? $('qi').value + $('qo').value + $('qn').value.trim() : '' }); S.qDraft=q; return customPreview(q);",
+"    case 'customBack': return bukaTanya(S.qDraft.ID,S.qDraft);",
+"    case 'customApply': q=S.qDraft; S.bank=q.Divisi; return panggil('simpanTanya',{q:q,expected:S.qOriginal}).then(beres('Kolom tersimpan.')).catch(diam);",
 "    case 'simpans': case 'pinbaru': v = function (n) { return [].map.call(document.querySelectorAll('#' + n + ' [aria-pressed=true]'), function (x) { return x.value; }).join(', '); }; return panggil('simpanStaf', { lama: S.s, resetPin: d.a === 'pinbaru', s: { Nama: $('snama').value, Jabatan: $('sjab').value, Divisi: v('sdiv'), Akses: $('sakses').value, Lingkup: $('sling').value, HomeBase: $('shome').value, HariLibur: v('slibur'), WajibHarian: $('swajib').value, Aktif: $('saktif').value, Catatan: $('scat').value } }).then(function (r) { if (!r.pin) return beres('Tersimpan.')(); S.f = null; S.d = null; if(S.s === S.p.nama) { dialog('<h2>PIN baru Anda</h2><p class=\"pinbaru\">' + esc(r.pin) + '</p><p>Catat sekarang. Masuk kembali dengan PIN baru.</p><button data-a=\"keluar\">Kembali ke login</button>'); } else { dialog('<h2>PIN baru staf</h2><p class=\"pinbaru\">' + esc(r.pin) + '</p><p>Catat sekarang dan bagikan secara pribadi. PIN tidak dapat dilihat lagi.</p>'); muat(); } }).catch(diam);",
 "    case 'akun': return dialog('<h2>' + esc(S.p.nama) + '</h2><p class=\"k\">' + esc(S.p.jabatan) + '</p><h3 style=\"margin:18px 0 10px\">Ganti PIN</h3><div class=\"g2\"><label class=\"f\">PIN lama<input id=\"pl\" type=\"password\" inputmode=\"numeric\" maxlength=\"6\"></label><label class=\"f\">PIN baru, 6 angka<input id=\"pb\" type=\"password\" inputmode=\"numeric\" maxlength=\"6\"></label></div><div class=\"br\" style=\"margin-top:14px\"><button class=\"p\" data-a=\"gantipin\">Ganti PIN</button><button data-a=\"keluar\">Keluar</button></div>');",
 "    case 'gantipin': return panggil('gantiPin', { lama: $('pl').value, baru: $('pb').value }).then(function () { keluarLokal(); info('PIN sudah diganti. Masuk dengan PIN baru.'); }).catch(diam);",
@@ -1300,7 +1375,7 @@ AKSI.aiExport=function(u,d){
 };
 
 // V4.2: authenticated server-to-server JSON bridge. The existing doGet/api remains unchanged.
-var GATEWAY_ACTIONS_ = ['masuk','form','dasbor','kirim','keluar','simpanSetelan','hadir','cek','tindak','simpanTanya','urutTanya','simpanStaf','gantiPin','aiExportOptions','aiExport'];
+var GATEWAY_ACTIONS_ = ['masuk','form','dasbor','kirim','keluar','simpanSetelan','hadir','cek','tindak','simpanTanya','urutTanya','simpanStaf','gantiPin','aiExportOptions','aiExport','customHistory','customRollback'];
 function gatewayOut_(value) { return ContentService.createTextOutput(typeof value === 'string' ? value : JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON); }
 function gatewayFail_() { return gatewayOut_({ok:false,kode:'GATEWAY',pesan:'Gateway tidak tersedia.'}); }
 function gatewayEqual_(a,b) { if (typeof a!=='string'||typeof b!=='string'||a.length!==b.length) return false; var d=0; for(var i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; }
@@ -1320,7 +1395,7 @@ function doPost(e) {
     if(p.aksi!=='masuk'&&p.aksi!=='health'&&!p.token)return gatewayFail_();
     var lock=LockService.getScriptLock(); if(!lock.tryLock(5000))return gatewayFail_();
     try { var cache=CacheService.getScriptCache(), nonce='gw42:'+p.nonce; if(cache.get(nonce))return gatewayFail_(); cache.put(nonce,'1',300); } finally { lock.releaseLock(); }
-    if(p.aksi==='health')return gatewayOut_({ok:true,data:{version:'4.3',bridge:true}});
+    if(p.aksi==='health')return gatewayOut_({ok:true,data:{version:'4.4',bridge:true}});
     return gatewayOut_(api(p.aksi,p.token,p.data));
   } catch(err) { return gatewayFail_(); }
 }
