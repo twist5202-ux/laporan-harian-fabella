@@ -14,7 +14,7 @@ function doGet() {
   return HtmlService.createHtmlOutput(HALAMAN).setTitle('Laporan Harian Fabella')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
-var BACA_SAJA = ['form', 'dasbor', 'aiExportOptions', 'aiExport', 'customHistory'];
+var BACA_SAJA = ['form', 'dasbor', 'aiExportOptions', 'aiExport', 'customHistory', 'customLayoutGet'];
 function api(aksi, token, data) {
   if (BACA_SAJA.indexOf(aksi) >= 0) return jalankan_(aksi, token, data);
   var kunci = LockService.getScriptLock();
@@ -710,6 +710,52 @@ AKSI.urutTanya=function(u,d){
   return result;
 };
 
+// V4.4 phase 2: a single append-only settings revision; no report/account writes.
+function layoutDefault_(){return {dashboard:null,exportFields:null,prompt:'lengkap'};}
+function layoutEvents_(){
+  return DB.baca('LOG').filter(function(r){return r.Aksi==='V44_LAYOUT';}).map(function(r){
+    try{var e=JSON.parse(r.Rincian);if(e&&typeof e.id==='string'&&e.before&&e.after)return {id:e.id,before:e.before,after:e.after,waktu:r.Waktu,oleh:r.Oleh};}catch(err){}return null;
+  }).filter(Boolean).reverse();
+}
+function layoutCurrent_(){var e=layoutEvents_()[0];return e?{revision:e.id,config:e.after}:{revision:'initial',config:layoutDefault_()};}
+function layoutChoices_(){
+  return DB.baca('PERTANYAAN').filter(function(q){return q.Divisi!==SEMUA&&q.Aktif==='Ya'&&['angka','rupiah','skala','ceklist','yatidak'].indexOf(q.Tipe)>=0;})
+    .map(function(q){return {id:q.ID,label:q.Pertanyaan,divisi:q.Divisi};});
+}
+function layoutExportChoices_(){var c=aiExportCatalog_();return Object.keys(c).map(function(id){return {id:id,label:c[id].Pertanyaan,divisi:c[id].Divisi};});}
+function layoutValidate_(d){
+  if(!d||typeof d!=='object'||Array.isArray(d)||Object.keys(d).sort().join(',')!=='dashboard,exportFields,prompt')gagal_('Konfigurasi tidak sah.','FILTER');
+  function ids(a,choices){
+    if(a===null)return null;
+    if(!Array.isArray(a)||a.length>500||new Set(a).size!==a.length||a.some(function(id){return typeof id!=='string'||!choices.some(function(q){return q.id===id;});}))gagal_('Pilihan kolom tidak sah.','FILTER');
+    return a.slice();
+  }
+  if(['lengkap','ringkas','kpi'].indexOf(d.prompt)<0)gagal_('Format instruksi tidak sah.','FILTER');
+  return {dashboard:ids(d.dashboard,layoutChoices_()),exportFields:ids(d.exportFields,layoutExportChoices_()),prompt:d.prompt};
+}
+function layoutAppend_(u,current,next){
+  var e={id:Utilities.getUuid(),before:current.config,after:next};
+  var json=JSON.stringify(e);if(json.length>39000)gagal_('Konfigurasi terlalu panjang.');
+  catat_(u.Nama,'V44_LAYOUT',json);return {revision:e.id,config:next};
+}
+AKSI.customLayoutGet=function(u){
+  customGuard_(u);var c=layoutCurrent_();
+  return {revision:c.revision,config:c.config,dashboard:layoutChoices_(),exportFields:layoutExportChoices_(),history:layoutEvents_().slice(0,20)};
+};
+AKSI.customLayoutSave=function(u,d){
+  customGuard_(u);var c=layoutCurrent_();
+  if(d.expected!==c.revision)gagal_('Konfigurasi sudah berubah. Muat ulang.','CONFLICT');
+  return layoutAppend_(u,c,layoutValidate_(d.config));
+};
+AKSI.customLayoutRollback=function(u,d){
+  customGuard_(u);var c=layoutCurrent_(), e=layoutEvents_()[0];
+  if(!e||d.expected!==c.revision||d.event!==e.id)gagal_('Riwayat sudah berubah. Muat ulang.','CONFLICT');
+  // Old dashboard IDs may since have been disabled. Preserve the snapshot; inactive IDs never render.
+  return layoutAppend_(u,c,e.before);
+};
+var layoutDasbor_=AKSI.dasbor;
+AKSI.dasbor=function(u,d){var r=layoutDasbor_(u,d);r.dashboardFields=layoutCurrent_().config.dashboard;return r;};
+
 var HALAMAN = [
 "<!DOCTYPE html>",
 "<html lang=\"id\">",
@@ -1006,6 +1052,7 @@ var HALAMAN = [
 "  var tgl = {}, h = ''; lap(function (r) { return r.Tanggal !== S.hari; }).forEach(function (r) { (tgl[r.Tanggal] = tgl[r.Tanggal] || []).push(r); });",
 "  pecah(S.d.setelan.Divisi).filter(function (d) { return !S.divisi || d === S.divisi; }).forEach(function (dv) {",
 "    var q = S.d.pertanyaan.filter(function (x) { return x.Divisi === dv && x.Aktif === 'Ya' && (x.Tipe === 'angka' || x.Tipe === 'rupiah' || (x.Tipe === 'ceklist' && x.TindakLanjut)) && !x.TampilJika; }).slice(0, 3), ada = 0;",
+"    if(Array.isArray(S.d.dashboardFields))q=S.d.dashboardFields.map(function(id){return S.d.pertanyaan.find(function(x){return x.ID===id&&x.Divisi===dv&&x.Aktif==='Ya'&&['angka','rupiah','skala','ceklist','yatidak'].indexOf(x.Tipe)>=0;});}).filter(Boolean);",
 "    q.forEach(function (x) {",
 "      var v = rekap(x, nilaiQ(x.ID, kini)), l = Object.keys(tgl).map(function (k) { return rekap(x, nilaiQ(x.ID, tgl[k])); }).filter(function (z) { return z != null; }); if (v == null && !l.length) return;",
 "      h += '<tr><td>' + (ada++ ? '' : '<b>' + esc(dv) + '</b>') + '</td><td>' + esc(x.Pertanyaan) + '</td><td class=\"n\"><b>' + tulis(x, v) + '</b></td><td class=\"n\">' + (l.length ? tulis(x, l.reduce(function (a, b) { return a + b; }, 0) / l.length) : '–') + '</td></tr>';",
@@ -1096,9 +1143,45 @@ var HALAMAN = [
 "/* ---------- Pertanyaan ---------- */",
 "var JENIS = [['angka', 'Angka'], ['rupiah', 'Rupiah'], ['yatidak', 'Ya atau Tidak'], ['pilihan', 'Pilih satu'], ['ceklist', 'Ceklis (boleh banyak)'], ['skala', 'Skala 1 sampai 5'], ['teks', 'Tulisan'], ['entri','Entri pasien (sistem)'], ['selisih','Selisih otomatis (sistem)']];",
 "var jenisT = function (t) { return (JENIS.filter(function (j) { return j[0] === t; })[0] || ['', t])[1]; };",
+"/* V4.4: admin-only layout settings, no raw data in export choices. */",
+"function layoutOpen(){",
+"  if(!S.p||S.p.akses!=='Direktur')return;",
+"  var token=S.token; return panggil('customLayoutGet',{}).then(function(r){if(!S.p||S.p.akses!=='Direktur'||S.token!==token||S.tab!=='tanya')return;S.layout=r;S.layoutDraft=null;layoutEdit();}).catch(diam);",
+"}",
+"function layoutEdit(draft){",
+"  var r=S.layout,c=draft||r.config;",
+"  function choices(key,list){",
+"    var selected=c[key],all=selected===null;",
+"    return '<label class=\"br\"><input style=\"width:auto\" type=\"checkbox\" id=\"lc_'+key+'\"'+(all?' checked':'')+'> '+(key==='dashboard'?'Gunakan KPI bawaan':'Sertakan semua metrik yang diperbolehkan')+'</label><div style=\"max-height:220px;overflow:auto;border:1px solid var(--g);padding:8px\">'+list.map(function(q){return '<label class=\"br\" style=\"align-items:center\"><input style=\"width:auto;min-height:26px\" type=\"checkbox\" data-lc=\"'+key+'\" value=\"'+esc(q.id)+'\"'+(selected&&selected.indexOf(q.id)>=0?' checked':'')+'> '+esc(q.divisi)+' · '+esc(q.label)+'</label>';}).join('')+'</div>';",
+"  }",
+"  dialog('<h2>Dashboard &amp; AI Export</h2><p class=\"sub\">Pilih KPI ringkasan dan metrik yang boleh dikirim ke Claude. Hilangkan centang bawaan untuk memilih sendiri.</p><h3 style=\"margin-top:16px\">KPI ringkasan</h3>'+choices('dashboard',r.dashboard)+'<h3 style=\"margin-top:16px\">Metrik ekspor AI</h3>'+choices('exportFields',r.exportFields)+'<p class=\"k\">Hanya katalog aman; field baru, identitas, dan teks bebas tidak dapat diekspor.</p><label class=\"f\">Instruksi Claude'+pilih('lc_prompt',[['lengkap','Analisis lengkap'],['ringkas','Executive summary'],['kpi','Fokus KPI']],c.prompt)+'</label><div class=\"br\" style=\"margin-top:14px\"><button data-a=\"layoutPreview\" class=\"p\">Preview pengaturan</button><button data-a=\"layoutHistory\">Riwayat &amp; rollback</button></div>');",
+"}",
+"function layoutRead(){",
+"  function chosen(key){return $('lc_'+key).checked?null:Array.from(document.querySelectorAll('[data-lc=\"'+key+'\"]:checked')).map(function(e){return e.value;});}",
+"  return {dashboard:chosen('dashboard'),exportFields:chosen('exportFields'),prompt:$('lc_prompt').value};",
+"}",
+"function layoutPreview(){",
+"  var c=S.layoutDraft=layoutRead(),r=S.layout;",
+"  function names(key){return c[key]===null?'Bawaan / semua yang diperbolehkan':c[key].map(function(id){var q=r[key].find(function(x){return x.id===id;});return q?esc(q.divisi+' · '+q.label):'';}).join('<br>')||'Tidak ada metrik';}",
+"  dialog('<h2>Preview pengaturan</h2><h3>KPI ringkasan</h3><p>'+names('dashboard')+'</p><h3>Metrik AI</h3><p>'+names('exportFields')+'</p><p>Format: '+esc(c.prompt)+'</p><div class=\"br\"><button data-a=\"layoutBack\">Edit kembali</button><button class=\"p\" data-a=\"layoutApply\">Simpan perubahan</button></div>');",
+"}",
+"function layoutHistory(){",
+"  var h=S.layout.history;",
+"  dialog('<h2>Riwayat dashboard &amp; ekspor</h2>'+ (h.map(function(e,i){return '<div class=\"li\"><b>'+esc(e.waktu)+' · '+esc(e.oleh)+'</b><span class=\"k\">KPI: '+(e.after.dashboard===null?'bawaan':e.after.dashboard.length)+' · Ekspor: '+(e.after.exportFields===null?'semua aman':e.after.exportFields.length)+' · '+esc(e.after.prompt)+'</span>'+(i===0?'<button data-a=\"layoutRollback\">Pulihkan konfigurasi sebelumnya</button>':'')+'</div>';}).join('')||'<p>Belum ada perubahan.</p>')+'<button data-a=\"layoutBack\">Kembali</button>');",
+"}",
+"function layoutApply(rollback){",
+"  if(!S.p||S.p.akses!=='Direktur')return;",
+"  var r=S.layout;",
+"  if(rollback&&!confirm('Pulihkan pengaturan sebelumnya tanpa mengubah laporan?'))return;",
+"  return panggil(rollback?'customLayoutRollback':'customLayoutSave',rollback?{expected:r.revision,event:r.history[0].id}:{expected:r.revision,config:S.layoutDraft}).then(function(){tutup();info('Pengaturan tersimpan.');muat();}).catch(diam);",
+"}",
+"function layoutActions(a){",
+"  switch(a){case 'layoutOpen':return layoutOpen();case 'layoutPreview':return layoutPreview();case 'layoutHistory':S.layoutDraft=layoutRead();return layoutHistory();case 'layoutBack':return layoutEdit(S.layoutDraft);case 'layoutApply':return layoutApply(false);case 'layoutRollback':return layoutApply(true);}",
+"}",
+"",
 "function vTanya() {",
 "  var a = S.d.pertanyaan.filter(function (q) { return q.Divisi === S.bank; }), opsi = ['Semua Staf'].concat(pecah(S.d.setelan.Divisi)), h = a.filter(function (q) { return q.Aktif === 'Ya'; }).length;",
-"  return '<div class=\"br a\"><div><h1>Form Builder · ' + esc(S.bank === 'Semua Staf' ? 'untuk semua staf' : S.bank) + '</h1><p class=\"sub\">' + h + ' aktif. Atur kolom, KPI dan kondisi per divisi. Tinjau sebelum simpan; laporan lama tetap tersimpan.</p></div><div class=\"br\"><button data-a=\"coba\">Lihat formulirnya</button><button class=\"p\" data-ubahq=\"\">Tambah kolom</button></div></div><div class=\"chip\">' + opsi.map(function (d) { return '<button data-bank=\"' + esc(d) + '\" aria-pressed=\"' + (d === S.bank) + '\">' + esc(d) + '</button>'; }).join('') + '</div><section>' + (a.map(function (q, i) {",
+"  return '<div class=\"br a\"><div><h1>Form Builder · ' + esc(S.bank === 'Semua Staf' ? 'untuk semua staf' : S.bank) + '</h1><p class=\"sub\">' + h + ' aktif. Atur kolom, KPI dan kondisi per divisi. Tinjau sebelum simpan; laporan lama tetap tersimpan.</p></div><div class=\"br\"><button data-a=\"layoutOpen\">Dashboard &amp; AI Export</button><button data-a=\"coba\">Lihat formulirnya</button><button class=\"p\" data-ubahq=\"\">Tambah kolom</button></div></div><div class=\"chip\">' + opsi.map(function (d) { return '<button data-bank=\"' + esc(d) + '\" aria-pressed=\"' + (d === S.bank) + '\">' + esc(d) + '</button>'; }).join('') + '</div><section>' + (a.map(function (q, i) {",
 "    return '<div class=\"tq ' + (q.Aktif === 'Ya' ? '' : 'off') + '\"><div class=\"ur\"><button data-geser=\"' + i + '|-1\" aria-label=\"Naikkan\"' + (i ? '' : ' disabled') + '>▲</button><button data-geser=\"' + i + '|1\" aria-label=\"Turunkan\"' + (i < a.length - 1 ? '' : ' disabled') + '>▼</button></div><div><b>' + esc(q.Pertanyaan) + '</b><div class=\"k\">' + jenisT(q.Tipe) + (q.Satuan ? ' (' + esc(q.Satuan) + ')' : '') + (q.Wajib === 'Ya' ? ', wajib' : ', boleh kosong') + (q.Target !== '' ? ', target ' + esc(q.Target) : '') + (q.TampilJika ? ', pertanyaan lanjutan' : '') + (q.TindakLanjut ? ', tindak lanjut ' + esc(q.Prioritas) : '') + '</div></div><div class=\"br\"><button data-ubahq=\"' + esc(q.ID) + '\">Ubah</button><button data-customhist=\"' + esc(q.ID) + '\">Riwayat</button><button data-aktif=\"' + esc(q.ID) + '\">' + (q.Aktif === 'Ya' ? 'Matikan' : 'Aktifkan') + '</button></div></div>';",
 "  }).join('') || '<p class=\"sub\">Belum ada pertanyaan. Tambahkan yang pertama.</p>') + '</section>';",
 "}",
@@ -1248,6 +1331,7 @@ var HALAMAN = [
 "    if (d.plus) return ubahJawab(d.plus, (Number(i.jawab[d.plus]) || 0) + 1, 1);",
 "    if (d.min) return ubahJawab(d.min, Math.max(0, (Number(i.jawab[d.min]) || 0) - 1), 1);",
 "  }",
+"  if(d.a&&d.a.indexOf('layout')===0)return layoutActions(d.a);",
 "  switch (d.a) {",
 "    case 'tutup': return tutup(); case 'muat': return muat(); case 'lagi': S.batas = (S.batas || 40) + 40; return lukis();",
 "    case 'lagitl': S.tlBatas += 150; return lukis();",
@@ -1266,7 +1350,7 @@ var HALAMAN = [
 "    case 'keluar': return panggil('keluar', {}).then(keluarLokal).catch(function(r){if(r && r.kode === 'LOGIN') keluarLokal();});",
 "  }",
 "});",
-"function keluarLokal(){ tutup(); S.p=null; S.token=''; S.d=S.f=S.isi=null; S.hari=''; return halamanMasuk(); }",
+"function keluarLokal(){ tutup(); S.p=null; S.layout=S.layoutDraft=null; S.token=''; S.d=S.f=S.isi=null; S.hari=''; return halamanMasuk(); }",
 "if (window.DEMO) masuk('Direktur', PIN_DEMO); else halamanMasuk();",
 "",
 "</script>",
@@ -1300,7 +1384,7 @@ AKSI.aiExport=function(u,d){
   if(!tglSah_(dari)||!tglSah_(sampai)||dari>sampai||sampai>opts.hari||dari<hariLalu_(sampai,92) ||
      typeof c!=='string'||typeof dv!=='string'||(c&&opts.cabang.indexOf(c)<0)||(dv&&opts.divisi.indexOf(dv)<0))
     gagal_('Filter tidak sah. Pilih tanggal (maksimal 93 hari), cabang dan divisi yang tersedia.','FILTER');
-  var catalog=aiExportCatalog_(), groups=Object.create(null), rows=DB.bacaLaporan(dari,sampai), seen=Object.create(null), total=0, omitted=0;
+  var catalog=aiExportCatalog_(), config=layoutCurrent_().config, groups=Object.create(null), rows=DB.bacaLaporan(dari,sampai), seen=Object.create(null), total=0, omitted=0;
   // Ignore duplicate IDs; if duplicate rows exist use the latest revision only.
   rows.forEach(function(r){if(!r.ID)return;var old=seen[r.ID];if(!old||Number(r.Revisi||0)>Number(old.Revisi||0))seen[r.ID]=r;});
   function group(date,branch,division) {
@@ -1328,6 +1412,7 @@ AKSI.aiExport=function(u,d){
     data.forEach(function(j){
       if(!j||typeof j.i!=='string'||used[j.i])return;used[j.i]=true;
       var q=catalog[j.i];if(!q||j.d!==q.Divisi||j.q!==q.Pertanyaan){if(reportMatch)omitted++;return;}
+      if(Array.isArray(config.exportFields)&&config.exportFields.indexOf(j.i)<0)return;
       if(q.Divisi!==SEMUA&&divs.indexOf(q.Divisi)<0)return;
       // Manager and branch-specific CS figures describe the destination branch, not submission branch.
       var branch=j.i==='V4_MGR_REV_CG'||j.i==='V3_CS_CG'?'Cimanggis':j.i==='V4_MGR_REV_GP'||j.i==='V3_CS_GP'?'Gunung Putri':r.Cabang;
@@ -1367,7 +1452,7 @@ AKSI.aiExport=function(u,d){
       return out;
     });return g;
   });
-  return {versi:'4.3',zona:ZONA,diekspor:DB.kini().tgl+' '+DB.kini().jam,filter:{dari:dari,sampai:sampai,cabang:c||'Semua cabang',divisi:dv||'Semua divisi'},
+  return {versi:'4.4',format_prompt:['lengkap','ringkas','kpi'].indexOf(config.prompt)>=0?config.prompt:'lengkap',zona:ZONA,diekspor:DB.kini().tgl+' '+DB.kini().jam,filter:{dari:dari,sampai:sampai,cabang:c||'Semua cabang',divisi:dv||'Semua divisi'},
     jumlah_laporan_masuk:total,catatan:['Data agregat berdasarkan tanggal, cabang, divisi dan sumber pertanyaan. Laporan multi-divisi dapat muncul pada beberapa grup; total utama dihitung sekali.',
     'Revenue Manager/Kasir/Koor/Leader merupakan sumber pembanding, jangan dijumlahkan antar sumber. Booking dan pasien antar divisi juga dapat tumpang tindih.',
     'Angka kosong atau konflik bukan nol. Jumlah jawaban bukan jumlah pasien unik. Data bebas, identitas, detail medis, pesan privat, serta field tidak dikenal tidak diekspor.',
@@ -1375,7 +1460,7 @@ AKSI.aiExport=function(u,d){
 };
 
 // V4.2: authenticated server-to-server JSON bridge. The existing doGet/api remains unchanged.
-var GATEWAY_ACTIONS_ = ['masuk','form','dasbor','kirim','keluar','simpanSetelan','hadir','cek','tindak','simpanTanya','urutTanya','simpanStaf','gantiPin','aiExportOptions','aiExport','customHistory','customRollback'];
+var GATEWAY_ACTIONS_ = ['masuk','form','dasbor','kirim','keluar','simpanSetelan','hadir','cek','tindak','simpanTanya','urutTanya','simpanStaf','gantiPin','aiExportOptions','aiExport','customHistory','customRollback','customLayoutGet','customLayoutSave','customLayoutRollback'];
 function gatewayOut_(value) { return ContentService.createTextOutput(typeof value === 'string' ? value : JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON); }
 function gatewayFail_() { return gatewayOut_({ok:false,kode:'GATEWAY',pesan:'Gateway tidak tersedia.'}); }
 function gatewayEqual_(a,b) { if (typeof a!=='string'||typeof b!=='string'||a.length!==b.length) return false; var d=0; for(var i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; }
