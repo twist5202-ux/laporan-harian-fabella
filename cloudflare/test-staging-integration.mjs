@@ -25,9 +25,9 @@ const roles=[
 const keyFor=(name,pin)=>'h1:'+createHmac('sha256',properties.FABELLA_PIN_PEPPER).update(name+':'+pin).digest('base64url');
 function fixture(source,worker){
  const records={},reads=[],writes=[],unexpected=[],cache=new Map(),props={...properties};
- let locked=false,flushes=0;
+ let locked=false,flushes=0,clock=Date.now(),cacheFault=false; const lookups=[];
  const sheets={};
- const ss={getSheetByName:n=>sheets[n]||null,getUrl:()=>origin+'/synthetic-sheet',insertSheet(){throw Error('unexpected schema creation')}};
+ const ss={getSheetByName:n=>{lookups.push(n);return sheets[n]||null},getUrl:()=>origin+'/synthetic-sheet',insertSheet(){throw Error('unexpected schema creation')}};
  const makeSheet=(n,cols)=>{
   const rows=records[n]=[cols.slice()];
   const s={getLastRow:()=>rows.length,getLastColumn:()=>cols.length,getMaxRows:()=>rows.length+10000,insertRowsAfter(){throw Error('unexpected expansion')},
@@ -42,7 +42,7 @@ function fixture(source,worker){
   console:{error:x=>unexpected.push(String(x)),log(){}},Logger:{log(){}},
   Utilities:{getUuid:randomUUID,computeHmacSha256Signature:(p,k)=>Array.from(createHmac('sha256',k).update(p).digest()),base64EncodeWebSafe:b=>Buffer.from(b).toString('base64url'),formatDate:(d,z,f)=>f==='yyyy-MM-dd'?day:'10:00'},
   PropertiesService:{getScriptProperties:()=>({getProperty:k=>props[k]??null,setProperty:(k,v)=>{props[k]=v}})},
-  CacheService:{getScriptCache:()=>({get:k=>cache.get(k)?.value??null,put:(k,value,ttl)=>cache.set(k,{value,ttl}),remove:k=>cache.delete(k)})},
+  CacheService:{getScriptCache:()=>({get:k=>{if(cacheFault&&k.startsWith('v45:dashboard-layout:'))throw Error('synthetic cache fault');let v=cache.get(k);if(v&&v.until<=clock){cache.delete(k);return null;}return v?.value??null;},put:(k,value,ttl)=>{if(cacheFault&&k.startsWith('v45:dashboard-layout:'))throw Error('synthetic cache fault');cache.set(k,{value,ttl,until:clock+ttl*1000});},remove:k=>cache.delete(k)})},
   LockService:{getScriptLock:()=>({tryLock(){if(locked)return false;locked=true;return true;},waitLock(){if(locked)throw Error('locked');locked=true},releaseLock(){assert(locked);locked=false;}})},
   SpreadsheetApp:{openById:id=>{assert.equal(id,'SYNTHETIC_ONLY');return ss},flush:()=>{flushes++}},
   ContentService:{MimeType:{JSON:'application/json'},createTextOutput:raw=>({raw,setMimeType(){return this}})}
@@ -86,7 +86,7 @@ function fixture(source,worker){
   return response.json();
  }
  async function login(name,p=pin){const r=await call('masuk','',{nama:name,pin:p});assert.equal(r.ok,true,r.pesan);return r.data.token;}
- return {call,login,records,reads,writes,record,edit,unexpected,context,metrics:()=>({upstreamCalls,networkCalls,flushes})};
+ return {call,login,records,reads,writes,record,edit,append,lookups,cache,advance:ms=>clock+=ms,setCacheFault:v=>cacheFault=v,withLock:f=>{assert(!locked);locked=true;try{return f()}finally{locked=false}},unexpected,context,metrics:()=>({upstreamCalls,networkCalls,flushes})};
 }
 let n=0;const pass=name=>{n++;console.log('PASS '+name)};
 const file=new URL('../apps-script/Kode.gs',import.meta.url);
@@ -135,6 +135,45 @@ qa.edit('STAF','Nama','QA Staff B',{Aktif:'Tidak'});
 assert.equal((await qa.call('form',tokens['QA Staff B'])).kode,'LOGIN');pass('disabled account denied on next request even with existing token');
 check(await qa.call('keluar',tokens['QA Staff A']));assert.equal((await qa.call('form',tokens['QA Staff A'])).kode,'LOGIN');pass('logout revokes token');
 assert.equal(qa.unexpected.length,0,qa.unexpected.join('\n'));pass('no unexpected server exceptions');
+// Targeted V4.5 backend regression: private synthetic data and a controllable cache clock.
+const lc='v45:dashboard-layout:SYNTHETIC_ONLY';
+qa.cache.delete(lc);qa.reads.length=0;
+const cold=check(await dash('QA Director'));
+const coldLog=qa.reads.filter(r=>r.tab==='LOG').reduce((a,b)=>a+b.cells,0);
+assert(coldLog>=10000);assert.equal(qa.cache.get(lc).ttl,15);
+assert.deepEqual(JSON.parse(qa.cache.get(lc).value),{v:1,fields:null});
+qa.reads.length=0;const warm=check(await dash('QA Director'));
+assert.deepEqual(warm,cold);assert(!qa.reads.some(r=>r.tab==='LOG'));assert(qa.reads.some(r=>r.tab==='STAF'&&r.r===2));
+console.log('LAYOUT_CACHE '+JSON.stringify({coldLogCells:coldLog,warmLogCells:0,ttlSeconds:15}));
+pass('warm layout cache eliminates LOG reads, stores only display IDs, rechecks authorization');
+qa.edit('LAPORAN','ID','QA-A',{Status:'Dicek'});
+assert.equal(check(await dash('QA Director')).laporan.find(r=>r.ID==='QA-A').Status,'Dicek');
+pass('warm display cache does not cache report data');
+const external={id:'manual-layout-fixture',before:{dashboard:null,exportFields:null,prompt:'lengkap'},after:{dashboard:['KSR_OMZET'],exportFields:['KSR_OMZET'],prompt:'kpi'}};
+qa.append('LOG',{Waktu:day+' 10:00',Oleh:'QA',Aksi:'V44_LAYOUT',Rincian:JSON.stringify(external)});
+assert.equal(check(await dash('QA Director')).dashboardFields,null);
+assert.equal(check(await qa.call('aiExport',tokens['QA Admin'],exportFilter)).format_prompt,'kpi');
+assert.equal((await qa.call('customLayoutSave',tokens['QA Director'],{expected:config.revision,config:external.before})).kode,'CONFLICT');
+qa.advance(15001);assert.deepEqual(check(await dash('QA Director')).dashboardFields,['KSR_OMZET']);
+pass('layout metadata expires at 15s; exports and conflict checks never use stale cache');
+const newLayout=check(await qa.call('customLayoutSave',tokens['QA Director'],{expected:external.id,config:external.before}));
+assert(!qa.cache.has(lc));assert.equal(check(await dash('QA Director')).dashboardFields,null);
+check(await qa.call('customLayoutRollback',tokens['QA Director'],{expected:newLayout.revision,event:newLayout.revision}));
+assert(!qa.cache.has(lc));assert.deepEqual(check(await dash('QA Director')).dashboardFields,['KSR_OMZET']);
+pass('save and rollback invalidate warm dashboard layout immediately');
+qa.cache.set(lc,{value:'broken-json',until:Date.now()+60000});assert.deepEqual(check(await dash('QA Director')).dashboardFields,['KSR_OMZET']);
+qa.cache.delete(lc);qa.setCacheFault(true);assert.deepEqual(check(await dash('QA Director')).dashboardFields,['KSR_OMZET']);assert(!qa.cache.has(lc));qa.setCacheFault(false);
+qa.withLock(()=>assert.deepEqual(JSON.parse(JSON.stringify(qa.context.dashboardLayoutFields_())),['KSR_OMZET']));assert(!qa.cache.has(lc));
+pass('corrupt/unavailable cache and competing writer use authoritative uncached fallback');
+// Date order/gaps and a bounded wide query must preserve exact report rows and row IDs.
+const w=fixture(file,handle),db=w.context.DB;
+w.append('LAPORAN',{ID:'QA-OLDER',Tanggal:dateBack(120),Nama:'QA Staff A'});
+w.append('LAPORAN',{ID:'QA-LATE-BACKFILL',Tanggal:dateBack(80),Nama:'QA Staff A'});
+w.append('LAPORAN',{ID:'',Tanggal:day,Nama:'QA Staff A'});
+function compareRange(days,wide){const from=dateBack(days-1);db._ss=null;db._kepala={};const want=JSON.stringify(db.baca('LAPORAN').filter(r=>r.Tanggal>=from&&r.Tanggal<=day));db._ss=null;db._kepala={};w.reads.length=0;w.lookups.length=0;const got=JSON.stringify(db.bacaLaporan(from,day));assert.equal(got,want);assert.equal(w.lookups.filter(n=>n==='LAPORAN').length,1);const dates=w.reads.filter(r=>r.tab==='LAPORAN'&&r.r===2&&r.w===1);assert.equal(dates.length,wide?0:1);}
+compareRange(90,true);compareRange(14,false);
+for(let i=0;i<900;i++)w.append('LAPORAN',{ID:'QA-ARCHIVE-'+i,Tanggal:dateBack(150),Nama:'QA Staff A'});
+compareRange(90,false);pass('wide query, backfilled rows, blank IDs and large-sheet fallback match exact report range; one sheet lookup');
 const baseWorker=process.env.BASELINE_WORKER,baseSource=process.env.BASELINE_GS;
 if(baseWorker&&baseSource){
  const oldModule=await import(pathToFileURL(baseWorker).href),v44=fixture(baseSource,oldModule.handle),v45=fixture(file,handle);

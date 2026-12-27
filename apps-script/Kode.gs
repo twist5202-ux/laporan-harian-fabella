@@ -42,22 +42,28 @@ var DB = {
   _isi: function (x) { return x instanceof Date ? Utilities.formatDate(x, ZONA, 'yyyy-MM-dd') : String(x == null ? '' : x).trim(); },
   _aman: function (x) { x = String(x == null ? '' : x); return /^[=+\-@']/.test(x) ? "'" + x : x; },
   _objek: function (h, v, r) { var o = { _r: r }, k = this; h.forEach(function (n, i) { if (n) o[n] = k._isi(v[i]); }); return o; },
-  _baris: function (n, awal, jumlah) {
-    var s = this._tab(n), h = this._kepala[n], k = this; if (jumlah < 1) return [];
+  _baris: function (n, awal, jumlah, tab) {
+    if (jumlah < 1) return [];
+    var s = tab || this._tab(n), h = this._kepala[n], k = this;
     return s.getRange(awal, 1, jumlah, h.length).getValues().map(function (v, i) { return k._objek(h, v, awal + i); }).filter(function (o) { return o[KOLOM[n][0]] !== ''; });
   },
-  baca: function (n) { var s = this._tab(n); return this._baris(n, 2, s.getLastRow() - 1); },
+  baca: function (n) { var s = this._tab(n); return this._baris(n, 2, s.getLastRow() - 1, s); },
   // Hanya membaca blok baris yang memuat rentang tanggal, supaya tetap cepat setelah bertahun-tahun.
   bacaLaporan: function (dari, sampai) {
     var s = this._tab('LAPORAN'), n = s.getLastRow() - 1, k = this; if (n < 1) return [];
+    // Wide queries on a bounded sheet avoid a separate date-column round trip.
+    // A filter still runs on every row; no assumption about ordering or continuous dates.
+    if (tglSah_(dari) && tglSah_(sampai) && dari <= hariLalu_(sampai, 59) && n <= 3500 && n * this._kepala.LAPORAN.length <= 70000) {
+      return this._baris('LAPORAN', 2, n, s).filter(function (o) { return o.Tanggal >= dari && o.Tanggal <= sampai; });
+    }
     var kol = this._kepala.LAPORAN.indexOf('Tanggal') + 1, t = s.getRange(2, kol, n, 1).getValues(), a = -1, b = -1;
     t.forEach(function (x, i) { var d = k._isi(x[0]); if (d >= dari && d <= sampai) { if (a < 0) a = i; b = i; } });
-    return a < 0 ? [] : this._baris('LAPORAN', a + 2, b - a + 1).filter(function (o) { return o.Tanggal >= dari && o.Tanggal <= sampai; });
+    return a < 0 ? [] : this._baris('LAPORAN', a + 2, b - a + 1, s).filter(function (o) { return o.Tanggal >= dari && o.Tanggal <= sampai; });
   },
   cariLaporan: function (id) {
     var s = this._tab('LAPORAN'), n = s.getLastRow() - 1; if (n < 1) return null;
     var t = s.getRange(2, this._kepala.LAPORAN.indexOf('ID') + 1, n, 1).getValues();
-    for (var i = n - 1; i >= 0; i--) if (String(t[i][0]) === String(id)) return this._baris('LAPORAN', i + 2, 1)[0];
+    for (var i = n - 1; i >= 0; i--) if (String(t[i][0]) === String(id)) return this._baris('LAPORAN', i + 2, 1, s)[0];
     return null;
   },
   tambah: function (n, o) {
@@ -725,11 +731,33 @@ function layoutCurrent_(){
   var col=DB._kepala.LOG.indexOf('Aksi')+1,actions=s.getRange(2,col,n,1).getValues();
   for(var i=actions.length-1;i>=0;i--){
     if(DB._isi(actions[i][0])!=='V44_LAYOUT')continue;
-    var row=DB._baris('LOG',i+2,1)[0],e=row&&layoutParse_(row);
+    var row=DB._baris('LOG',i+2,1,s)[0],e=row&&layoutParse_(row);
     if(e)return layoutFromEvent_(e);
   }
   return layoutFromEvent_(null);
 }
+// Dashboard presentation metadata only. No reports, profiles, sessions, or export fields.
+// Mutations and exports always read authoritative LOG. The short TTL also bounds direct Sheet edits.
+function dashboardLayoutCacheKey_(){return 'v45:dashboard-layout:'+idSheet_();}
+function dashboardLayoutCacheRead_(cache,key){
+  try {var raw=cache.get(key);if(!raw)return undefined;var v=JSON.parse(raw);
+    if(v&&v.v===1&&(v.fields===null||(Array.isArray(v.fields)&&v.fields.length<=500&&v.fields.every(function(x){return typeof x==='string';}))))return v.fields;
+  }catch(e){}return undefined;
+}
+function dashboardLayoutFields_(){
+  var cache,key,lock,held=false,fields;
+  try {cache=CacheService.getScriptCache();key=dashboardLayoutCacheKey_();fields=dashboardLayoutCacheRead_(cache,key);if(fields!==undefined)return fields;
+    // Serialize cache population with layout writes. Never wait behind a mutation, or cache a racing read.
+    lock=LockService.getScriptLock();held=lock.tryLock(1);
+  }catch(e){cache=null;}
+  if(!held)return layoutCurrent_().config.dashboard;
+  try {fields=dashboardLayoutCacheRead_(cache,key);if(fields!==undefined)return fields;
+    fields=layoutCurrent_().config.dashboard;
+    try {var raw=JSON.stringify({v:1,fields:fields});if(raw.length<39000)cache.put(key,raw,15);}catch(e){}
+    return fields;
+  }finally{lock.releaseLock();}
+}
+function dashboardLayoutInvalidate_(){try{CacheService.getScriptCache().remove(dashboardLayoutCacheKey_());}catch(e){/* 15s maximum cache lifetime; LOG stays authoritative. */}}
 function layoutChoices_(){
   return DB.baca('PERTANYAAN').filter(function(q){return q.Divisi!==SEMUA&&q.Aktif==='Ya'&&['angka','rupiah','skala','ceklist','yatidak'].indexOf(q.Tipe)>=0;})
     .map(function(q){return {id:q.ID,label:q.Pertanyaan,divisi:q.Divisi};});
@@ -748,7 +776,7 @@ function layoutValidate_(d){
 function layoutAppend_(u,current,next){
   var e={id:Utilities.getUuid(),before:current.config,after:next};
   var json=JSON.stringify(e);if(json.length>39000)gagal_('Konfigurasi terlalu panjang.');
-  catat_(u.Nama,'V44_LAYOUT',json);return {revision:e.id,config:next};
+  catat_(u.Nama,'V44_LAYOUT',json);dashboardLayoutInvalidate_();return {revision:e.id,config:next};
 }
 AKSI.customLayoutGet=function(u){
   customGuard_(u);var events=layoutEvents_(),c=layoutFromEvent_(events[0]);
@@ -766,7 +794,7 @@ AKSI.customLayoutRollback=function(u,d){
   return layoutAppend_(u,c,e.before);
 };
 var layoutDasbor_=AKSI.dasbor;
-AKSI.dasbor=function(u,d,token,memo){var r=layoutDasbor_(u,d,token,memo);r.dashboardFields=layoutCurrent_().config.dashboard;return r;};
+AKSI.dasbor=function(u,d,token,memo){var r=layoutDasbor_(u,d,token,memo);r.dashboardFields=dashboardLayoutFields_();return r;};
 
 var HALAMAN = [
 "<!DOCTYPE html>",
