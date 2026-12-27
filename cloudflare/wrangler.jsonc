@@ -1,8 +1,8 @@
 {
-  "name": "report-v43-staging",
+  "name": "report-v45-performance-staging",
   "main": "worker.mjs",
   "compatibility_date": "2026-12-26",
-  "workers_dev": true,
+  "workers_dev": false,
   "observability": {
     "enabled": false
   }

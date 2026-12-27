@@ -26,6 +26,7 @@ ctx.DB.kini=()=>({tgl:'2026-12-26',jam:'23:00'});
 ctx.DB.bacaLaporan=()=>{reads++;return reports};
 ctx.DB.sesi=t=>roles[t]?{nama:t,pin:'dummy'}:null;
 ctx.DB.baca=n=>n==='STAF'?Object.entries(roles).map(([Nama,Akses])=>({Nama,Akses,Aktif:'Ya',PIN:'dummy'})):n==='SETELAN'?[{Kunci:'Cabang',Nilai:'Cimanggis | Gunung Putri | PRIVATE_BRANCH'},{Kunci:'Divisi',Nilai:'Manager Klinik | Kasir | Customer Service | Dokter | PRIVATE_DIVISION'}]:[];
+ctx.DB._tab=n=>{assert.equal(n,'LOG');return {getLastRow:()=>1};};
 ctx.DB.galat=e=>{throw e};
 for(const r of ['Direktur','Admin','Manager','Supervisor','Koordinator','Leader','Staf','admin'])roles[r]=r;
 const filter={dari:'2026-12-26',sampai:'2026-12-26',cabang:'',divisi:''};

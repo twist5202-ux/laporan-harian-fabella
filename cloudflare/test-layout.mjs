@@ -9,6 +9,10 @@ const catalog=ctx.aiExportCatalog_(), original=catalog.KSR_OMZET, custom={ID:'V4
 const answer=(q,v)=>({i:q.ID,q:q.Pertanyaan,d:q.Divisi,v,n:v});
 const tables={LOG:[],STAF:[{Nama:'QA Director',Akses:'Direktur',Aktif:'Ya',PIN:'synthetic-hash'},{Nama:'QA Branch',Akses:'Supervisor',Lingkup:'Cimanggis',Aktif:'Ya'}],PERTANYAAN:[original,custom],SETELAN:[{Kunci:'Divisi',Nilai:'Kasir'},{Kunci:'Cabang',Nilai:'Cimanggis | Gunung Putri'}],LAPORAN:[{ID:'R1',Nama:'QA Staff',Tanggal:'2026-12-27',Cabang:'Cimanggis',Divisi:'Kasir',Status:'Baru',Data:JSON.stringify([answer(original,500),answer(custom,7),answer(catalog.KSR_TRX,2)])}],KEHADIRAN:[],TINDAKLANJUT:[]};
 ctx.DB.baca=n=>(tables[n]||[]).map((r,i)=>({...r,_r:i+2}));
+// Model the narrow LOG scan without calling Google services.
+ctx.DB._kepala.LOG=['Waktu','Oleh','Aksi','Rincian'];
+ctx.DB._tab=n=>{assert.equal(n,'LOG');return {getLastRow:()=>tables.LOG.length+1,getRange:(r,c,count,width)=>{assert.equal(c,3);assert.equal(width,1);return {getValues:()=>tables.LOG.slice(r-2,r-2+count).map(x=>[x.Aksi])};}};};
+ctx.DB._baris=(n,r,count)=>tables[n].slice(r-2,r-2+count);
 ctx.DB.bacaLaporan=()=>ctx.DB.baca('LAPORAN');
 ctx.DB.tambah=(n,v)=>tables[n].push(JSON.parse(JSON.stringify(v)));
 ctx.DB.kini=()=>({tgl:'2026-12-27',jam:'09:00'});ctx.DB.tautan=()=> 'synthetic';ctx.DB.galat=e=>{throw e};
