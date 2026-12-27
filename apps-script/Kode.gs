@@ -1,4 +1,4 @@
-/*  LAPORAN HARIAN FABELLA - versi 4.2 (gateway candidate)
+/*  LAPORAN HARIAN FABELLA - versi 4.3 (AI export staging candidate)
     Data tersimpan di Google Sheet milik klinik. Staf masuk dengan nama dan PIN, tanpa akun Google.
     Jangan ubah file ini untuk mengganti pertanyaan: pakai menu Pertanyaan di dashboard. */
 var SHEET_ID = '', ZONA = 'Asia/Jakarta';
@@ -14,7 +14,7 @@ function doGet() {
   return HtmlService.createHtmlOutput(HALAMAN).setTitle('Laporan Harian Fabella')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
-var BACA_SAJA = ['form', 'dasbor'];
+var BACA_SAJA = ['form', 'dasbor', 'aiExportOptions', 'aiExport'];
 function api(aksi, token, data) {
   if (BACA_SAJA.indexOf(aksi) >= 0) return jalankan_(aksi, token, data);
   var kunci = LockService.getScriptLock();
@@ -1200,8 +1200,106 @@ var HALAMAN = [
 ""
 ].join("\n");
 
+// V4.3: read-only, fail-closed AI export. Never serialize report rows or staff records.
+function aiExportAllowed_(u) { return !!u && ['Direktur','Admin'].indexOf(u.Akses)>=0; }
+function aiExportCatalog_() {
+  var qs=BANK.concat(v3Bank_(),v4Bank_()), map=Object.create(null);
+  qs.forEach(function(q){ if(['angka','rupiah','selisih','skala','pilihan','yatidak','ceklist','entri'].indexOf(q.Tipe)>=0) map[q.ID]=q; });
+  return map;
+}
+function aiExportOptions_() {
+  var s=setelan_(), div=Array.from(new Set(DIVISI.concat(v3Bank_().map(function(q){return q.Divisi;}),v4Bank_().map(function(q){return q.Divisi;}))));
+  return {cabang:['Cimanggis','Gunung Putri'].filter(function(x){return pecah(s.Cabang).indexOf(x)>=0;}),
+    divisi:div.filter(function(x){return x!==SEMUA && pecah(s.Divisi).indexOf(x)>=0;}), hari:DB.kini().tgl};
+}
+function aiExportGuard_(u) {
+  if(!aiExportAllowed_(u)) gagal_('Ekspor AI khusus Admin/Direktur.','FORBIDDEN');
+  var props=PropertiesService.getScriptProperties();
+  if(props.getProperty('FABELLA_AI_EXPORT_ENABLED')!=='true'||!props.getProperty('FABELLA_AI_EXPORT_STAGING_SHEET_ID')||props.getProperty('FABELLA_AI_EXPORT_STAGING_SHEET_ID')!==idSheet_()) gagal_('Ekspor AI belum diaktifkan untuk database staging ini.','DISABLED');
+}
+AKSI.aiExportOptions=function(u){aiExportGuard_(u);return aiExportOptions_();};
+AKSI.aiExport=function(u,d){
+  aiExportGuard_(u);
+  var opts=aiExportOptions_(), dari=d.dari, sampai=d.sampai, c=d.cabang, dv=d.divisi;
+  if(!tglSah_(dari)||!tglSah_(sampai)||dari>sampai||sampai>opts.hari||dari<hariLalu_(sampai,92) ||
+     typeof c!=='string'||typeof dv!=='string'||(c&&opts.cabang.indexOf(c)<0)||(dv&&opts.divisi.indexOf(dv)<0))
+    gagal_('Filter tidak sah. Pilih tanggal (maksimal 93 hari), cabang dan divisi yang tersedia.','FILTER');
+  var catalog=aiExportCatalog_(), groups=Object.create(null), rows=DB.bacaLaporan(dari,sampai), seen=Object.create(null), total=0, omitted=0;
+  // Ignore duplicate IDs; if duplicate rows exist use the latest revision only.
+  rows.forEach(function(r){if(!r.ID)return;var old=seen[r.ID];if(!old||Number(r.Revisi||0)>Number(old.Revisi||0))seen[r.ID]=r;});
+  function group(date,branch,division) {
+    var k=JSON.stringify([date,branch,division]);
+    if(!groups[k])groups[k]={tanggal:date,cabang:branch,divisi:division,laporan_masuk:0,status:{Baru:0,Dicek:0,'Perlu klarifikasi':0,Lainnya:0},metrics:Object.create(null)};
+    return groups[k];
+  }
+  function metric(g,q){
+    if(!g.metrics[q.ID])g.metrics[q.ID]={id:q.ID,label:q.Pertanyaan,unit:q.Tipe==='rupiah'||q.Tipe==='selisih'?'IDR':q.Satuan||'jumlah',jenis:q.Tipe,n:0,sum:0,min:null,max:null,kategori:Object.create(null)};
+    return g.metrics[q.ID];
+  }
+  Object.keys(seen).forEach(function(k){
+    var r=seen[k];
+    if(!tglSah_(r.Tanggal)||r.Tanggal<dari||r.Tanggal>sampai||opts.cabang.indexOf(r.Cabang)<0)return;
+    var divs=daftarDivisi_(r.Divisi).filter(function(x){return opts.divisi.indexOf(x)>=0;});
+    if(!divs.length||(dv&&divs.indexOf(dv)<0))return;
+    var reportMatch=!c||c===r.Cabang;
+    if(reportMatch){total++;divs.filter(function(x){return !dv||x===dv;}).forEach(function(x){
+      var g=group(r.Tanggal,r.Cabang,x);g.laporan_masuk++;
+      var st=['Baru','Dicek','Perlu klarifikasi'].indexOf(r.Status)>=0?r.Status:'Lainnya';g.status[st]++;
+    });}
+    var data;try{data=JSON.parse(r.Data||'[]');}catch(e){if(reportMatch)omitted++;return;}
+    if(!Array.isArray(data)){if(reportMatch)omitted++;return;}
+    var used=Object.create(null);
+    data.forEach(function(j){
+      if(!j||typeof j.i!=='string'||used[j.i])return;used[j.i]=true;
+      var q=catalog[j.i];if(!q||j.d!==q.Divisi||j.q!==q.Pertanyaan){if(reportMatch)omitted++;return;}
+      if(q.Divisi!==SEMUA&&divs.indexOf(q.Divisi)<0)return;
+      // Manager and branch-specific CS figures describe the destination branch, not submission branch.
+      var branch=j.i==='V4_MGR_REV_CG'||j.i==='V3_CS_CG'?'Cimanggis':j.i==='V4_MGR_REV_GP'||j.i==='V3_CS_GP'?'Gunung Putri':r.Cabang;
+      if(opts.cabang.indexOf(branch)<0||(c&&branch!==c))return;
+      var targets=q.Divisi===SEMUA?divs:[q.Divisi];
+      targets=targets.filter(function(x){return !dv||x===dv;});
+      var v=j.v, categories=null, number=null;
+      if(q.Tipe==='entri'){
+        // Export only count, not even patient codes or individual categories.
+        if(!Array.isArray(v)||v.length>30||v.some(function(x){return !x||typeof x!=='object'||Array.isArray(x);}))return;
+        number=v.length;
+      }else if(['angka','rupiah','selisih','skala'].indexOf(q.Tipe)>=0){
+        if(typeof v!=='number'||!Number.isFinite(v)||Math.abs(v)>1e12||(v<0&&q.Tipe!=='selisih')||(q.Tipe==='skala'&&(!Number.isInteger(v)||v<1||v>5)))return;
+        number=v;
+      }else{
+        var allowed=q.Tipe==='yatidak'?['Ya','Tidak']:pecah(q.Pilihan);
+        if(q.Tipe==='ceklist'){if(!Array.isArray(v)||v.some(function(x){return typeof x!=='string'||allowed.indexOf(x)<0;}))return;categories=Array.from(new Set(v));}
+        else{if(typeof v!=='string'||allowed.indexOf(v)<0)return;categories=[v];}
+      }
+      targets.forEach(function(x){
+        var m=metric(group(r.Tanggal,branch,x),q);m.n++;
+        if(number!==null){m.sum+=number;m.min=m.min===null?number:Math.min(m.min,number);m.max=m.max===null?number:Math.max(m.max,number);}
+        else categories.forEach(function(v){m.kategori[v]=(m.kategori[v]||0)+1;});
+      });
+    });
+  });
+  var result=Object.keys(groups).sort().map(function(k){
+    var g=groups[k];g.metrics=Object.keys(g.metrics).sort().map(function(id){
+      var m=g.metrics[id], q=catalog[id], out={id:m.id,label:m.label,unit:m.unit,jumlah_jawaban:m.n};
+      if(m.min===null){out.kategori=m.kategori;return out;}
+      // Daily totals from Manager/Koor/Leader are not shift sums. Conflicts stay unknown.
+      if(/^V4_MGR_REV_|^V3_(KOR|LEAD|LEGACY_KOR)_(REVENUE|BUDGET|SELISIH|TOTAL|BARU|CANCEL|GOOGLE)$/.test(id)){
+        out.metode='total harian per sumber; tidak dijumlahkan';out.nilai=m.min===m.max?m.min:null;
+        if(out.nilai===null){out.minimum=m.min;out.maksimum=m.max;out.konflik=true;}
+      }else if(q.Rekap==='Rata-rata'||q.Tipe==='skala'){out.metode='rata-rata jawaban';out.nilai=m.sum/m.n;}
+      else{out.metode='jumlah jawaban dalam sumber ini';out.nilai=m.sum;}
+      return out;
+    });return g;
+  });
+  return {versi:'4.3',zona:ZONA,diekspor:DB.kini().tgl+' '+DB.kini().jam,filter:{dari:dari,sampai:sampai,cabang:c||'Semua cabang',divisi:dv||'Semua divisi'},
+    jumlah_laporan_masuk:total,catatan:['Data agregat berdasarkan tanggal, cabang, divisi dan sumber pertanyaan. Laporan multi-divisi dapat muncul pada beberapa grup; total utama dihitung sekali.',
+    'Revenue Manager/Kasir/Koor/Leader merupakan sumber pembanding, jangan dijumlahkan antar sumber. Booking dan pasien antar divisi juga dapat tumpang tindih.',
+    'Angka kosong atau konflik bukan nol. Jumlah jawaban bukan jumlah pasien unik. Data bebas, identitas, detail medis, pesan privat, serta field tidak dikenal tidak diekspor.',
+    'Filter cabang Manager/CS mengikuti tujuan metrik; jumlah laporan mengikuti cabang pengiriman. Tidak ada estimasi untuk laporan yang belum masuk.'],field_dilewati:omitted,grup:result};
+};
+
 // V4.2: authenticated server-to-server JSON bridge. The existing doGet/api remains unchanged.
-var GATEWAY_ACTIONS_ = ['masuk','form','dasbor','kirim','keluar','simpanSetelan','hadir','cek','tindak','simpanTanya','urutTanya','simpanStaf','gantiPin'];
+var GATEWAY_ACTIONS_ = ['masuk','form','dasbor','kirim','keluar','simpanSetelan','hadir','cek','tindak','simpanTanya','urutTanya','simpanStaf','gantiPin','aiExportOptions','aiExport'];
 function gatewayOut_(value) { return ContentService.createTextOutput(typeof value === 'string' ? value : JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON); }
 function gatewayFail_() { return gatewayOut_({ok:false,kode:'GATEWAY',pesan:'Gateway tidak tersedia.'}); }
 function gatewayEqual_(a,b) { if (typeof a!=='string'||typeof b!=='string'||a.length!==b.length) return false; var d=0; for(var i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; }
@@ -1221,7 +1319,7 @@ function doPost(e) {
     if(p.aksi!=='masuk'&&p.aksi!=='health'&&!p.token)return gatewayFail_();
     var lock=LockService.getScriptLock(); if(!lock.tryLock(5000))return gatewayFail_();
     try { var cache=CacheService.getScriptCache(), nonce='gw42:'+p.nonce; if(cache.get(nonce))return gatewayFail_(); cache.put(nonce,'1',300); } finally { lock.releaseLock(); }
-    if(p.aksi==='health')return gatewayOut_({ok:true,data:{version:'4.2',bridge:true}});
+    if(p.aksi==='health')return gatewayOut_({ok:true,data:{version:'4.3',bridge:true}});
     return gatewayOut_(api(p.aksi,p.token,p.data));
   } catch(err) { return gatewayFail_(); }
 }

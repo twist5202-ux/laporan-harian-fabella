@@ -18,8 +18,8 @@ const req=(p,origin=base,headers={})=>new Request(base+'/api',{method:'POST',hea
 const p={aksi:'masuk',token:'',data:{nama:'QA only',pin:'123456'}};
 function direct(payload,sig){return JSON.parse(context.doPost({postData:{contents:JSON.stringify({payload,sig})}}).raw)}
 let cases=0;function pass(name){cases++;console.log('PASS '+name)}
-let r=await handle(new Request(base+'/'),env,fetcher);assert.equal(r.status,200);assert((await r.text()).includes('V4.2 Web'));assert(r.headers.get('Content-Security-Policy').includes("frame-ancestors 'none'"));pass('frontend');
-r=await handle(new Request(base+'/health'),env,fetcher);assert.equal(r.status,200);assert.equal((await r.json()).version,'4.2');assert.equal(calls.length,0);pass('signed health');
+let r=await handle(new Request(base+'/'),env,fetcher);assert.equal(r.status,200);assert((await r.text()).includes('V4.3 Web'));assert(r.headers.get('Content-Security-Policy').includes("frame-ancestors 'none'"));pass('frontend');
+r=await handle(new Request(base+'/health'),env,fetcher);assert.equal(r.status,200);assert.equal((await r.json()).version,'4.3');assert.equal(calls.length,0);pass('signed health');
 r=await handle(req(p),env,fetcher);assert.equal(r.status,200);assert.equal((await r.json()).data.aksi,'masuk');assert.equal(calls.length,1);assert.equal(r.headers.get('Cache-Control'),'no-store');pass('login RPC and redirect GET');
 r=await handle(req({aksi:'form',token:'mock-token',data:{}}),env,fetcher);assert.equal((await r.json()).data.aksi,'form');assert.equal(calls[1].token,'mock-token');pass('authenticated RPC forwarded');
 r=await handle(req(p,'https://evil.example'),env,fetcher);assert.equal(r.status,403);pass('cross-origin rejected');
@@ -36,3 +36,4 @@ assert.equal(direct(payload,'0'.repeat(64)).ok,false);pass('bad signature denied
 assert.equal(direct(payload,sig).ok,true);assert.equal(direct(payload,sig).ok,false);pass('nonce replay denied');
 let expired=JSON.stringify({ts:Date.now()-300000,nonce:crypto.randomUUID(),aksi:'health',token:'',data:{}});assert.equal(direct(expired,createHmac('sha256',env.FABELLA_GATEWAY_KEY).update(expired).digest('hex')).ok,false);pass('expired signature denied');
 assert.equal(calls.length,2);console.log(cases+' PASS (mock browser transport/Worker/Apps Script bridge; no hosted writes).');
+
