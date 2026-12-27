@@ -1,0 +1,50 @@
+name: Fabella V4.5 isolated QA (no deployment)
+on:
+  push:
+    branches: ['feature/v4.5-performance-isolated']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-qa:
+    if: github.ref == 'refs/heads/feature/v4.5-performance-isolated'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Extract immutable V4.4 baseline
+        shell: bash
+        run: |
+          mkdir -p /tmp/fabella-v44/cloudflare /tmp/fabella-v44/apps-script
+          git show fdc3f58da84436b40cbf8486160d6e95362f6849:cloudflare/worker.mjs > /tmp/fabella-v44/cloudflare/worker.mjs
+          git show fdc3f58da84436b40cbf8486160d6e95362f6849:apps-script/Kode.gs > /tmp/fabella-v44/apps-script/Kode.gs
+      - name: Role, privacy, report flow and data parity tests
+        env:
+          BASELINE_WORKER: /tmp/fabella-v44/cloudflare/worker.mjs
+          BASELINE_GS: /tmp/fabella-v44/apps-script/Kode.gs
+        shell: bash
+        run: |
+          set -e
+          node cloudflare/test.mjs
+          node cloudflare/test-ai-export.mjs
+          node cloudflare/test-customization.mjs
+          node cloudflare/test-layout.mjs
+          node tests/v3.cjs
+          node tests/v4.cjs
+          node cloudflare/test-performance.mjs
+          node cloudflare/test-staging-integration.mjs
+      - name: Install pinned browser test dependency
+        run: |
+          npm install --no-save --ignore-scripts --package-lock=false playwright@1.51.1
+          npx playwright install --with-deps chromium
+      - name: Desktop and mobile Chromium (synthetic HTTP only)
+        env:
+          BASELINE_WORKER: /tmp/fabella-v44/cloudflare/worker.mjs
+        run: |
+          CHROMIUM_PATH="$(node -p "require('playwright').chromium.executablePath()")" node cloudflare/test-performance-browser.cjs
